@@ -1,0 +1,533 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"frieren.vpn/core/configbuilder"
+	"frieren.vpn/core/geo"
+	"frieren.vpn/core/sysproxy"
+	"frieren.vpn/core/types"
+	xlog "github.com/xtls/xray-core/common/log"
+	core "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/stats"
+	_ "github.com/xtls/xray-core/main/distro/all"
+)
+
+// Callbacks receives live runtime events from the VPN engine.
+type Callbacks interface {
+	OnState(status types.VpnStatus)
+	OnStats(st types.TrafficStats)
+	OnLog(entry types.LogEntry)
+}
+
+// ProgressCallbacks is optionally implemented by Callbacks to receive download progress.
+type ProgressCallbacks interface {
+	OnDownloadProgress(p types.DownloadProgress)
+}
+
+// TunBridge abstracts OS-specific TUN packet forwarding to Xray's local SOCKS5/UDP inbound.
+type TunBridge interface {
+	Start(cfg types.StartRequest) error
+	Stop() error
+}
+
+// OutboundInterfaceDetector is optionally implemented by TunBridge to report the
+// physical default interface name before TUN routes are installed.
+type OutboundInterfaceDetector interface {
+	DetectOutboundInterface() string
+}
+
+// Engine manages Xray-core lifecycle, traffic counters, ring-buffer logs, and system proxy.
+type Engine struct {
+	mu          sync.Mutex
+	inst        *core.Instance
+	tun         TunBridge
+	cb          Callbacks
+	status      types.VpnStatus
+	cancel      context.CancelFunc
+	logs        []types.LogEntry
+	logMu       sync.Mutex
+	lastRx      int64
+	lastTx      int64
+	geoDir      string
+	geoUpdating bool
+}
+
+type xrayLogBridge struct {
+	eng *Engine
+}
+
+func (b xrayLogBridge) Handle(msg xlog.Message) {
+	if b.eng == nil || msg == nil {
+		return
+	}
+	if gm, ok := msg.(*xlog.GeneralMessage); ok && gm.Severity > xlog.Severity_Info {
+		return
+	}
+	text := strings.TrimSpace(msg.String())
+	if text == "" {
+		return
+	}
+	level := "info"
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "[error]") {
+		level = "error"
+	} else if strings.Contains(lower, "[warning]") {
+		level = "warn"
+	}
+	b.eng.AppendLog(level, "xray", text)
+}
+
+// New creates an Engine with optional callbacks and TUN bridge.
+func New(cb Callbacks, tun TunBridge) *Engine {
+	e := &Engine{
+		cb:  cb,
+		tun: tun,
+		status: types.VpnStatus{
+			State: types.StateDisconnected,
+		},
+		logs: make([]types.LogEntry, 0, 1024),
+	}
+	xlog.RegisterHandler(xrayLogBridge{eng: e})
+	return e
+}
+
+// SetGeoDir configures Xray's geoip.dat / geosite.dat directory via XRAY_LOCATION_ASSET.
+// GeoDir returns the configured directory for geoip.dat and geosite.dat.
+func (e *Engine) GeoDir() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.geoDir
+}
+
+func (e *Engine) emitProgress(p types.DownloadProgress) {
+	if pcb, ok := e.cb.(ProgressCallbacks); ok && pcb != nil {
+		pcb.OnDownloadProgress(p)
+	}
+}
+
+func (e *Engine) SetGeoDir(dir string) {
+	if dir == "" {
+		return
+	}
+	e.mu.Lock()
+	e.geoDir = dir
+	e.mu.Unlock()
+	_ = os.Setenv("XRAY_LOCATION_ASSET", filepath.Clean(dir))
+}
+
+func (e *Engine) ensureGeoAssetsLocked(req *types.StartRequest) {
+	dir := req.Routing.GeoDir
+	if dir == "" {
+		dir = e.geoDir
+	}
+	if dir == "" {
+		return
+	}
+	req.Routing.GeoDir = dir
+	_ = os.Setenv("XRAY_LOCATION_ASSET", filepath.Clean(dir))
+
+	if !geo.NeedsUpdate(dir, req.Routing.GeoSiteURL, req.Routing.GeoIPURL) {
+		return
+	}
+
+	if !e.geoUpdating {
+		e.geoUpdating = true
+		siteURL := req.Routing.GeoSiteURL
+		ipURL := req.Routing.GeoIPURL
+		e.AppendLog("info", "core", "Запускаем фоновое обновление geoip.dat и geosite.dat...")
+		go func() {
+			defer func() {
+				e.mu.Lock()
+				e.geoUpdating = false
+				e.mu.Unlock()
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			if err := geo.UpdateWithProgress(ctx, siteURL, ipURL, dir, e.emitProgress); err != nil {
+				e.AppendLog("warn", "core", fmt.Sprintf("Фоновая загрузка geo-баз не удалась: %v", err))
+			} else {
+				e.AppendLog("info", "core", "Geo-базы (geoip.dat / geosite.dat) загружены и будут применены при переподключении")
+			}
+		}()
+	}
+}
+
+// Start launches Xray-core and attaches TUN or System Proxy according to StartRequest.
+func (e *Engine) Start(req types.StartRequest) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if e.inst != nil {
+		_ = e.stopLocked()
+	}
+
+	e.emitStateLocked(types.VpnStatus{
+		State:      types.StateConnecting,
+		NodeID:     req.NodeID,
+		TunnelMode: req.TunnelMode,
+	})
+
+	e.ensureGeoAssetsLocked(&req)
+
+	if req.TunnelMode == types.TunnelModeTun && req.Tun.FD <= 0 {
+		if req.Tun.OutboundInterface == "" {
+			if det, ok := e.tun.(OutboundInterfaceDetector); ok {
+				if physIf := det.DetectOutboundInterface(); physIf != "" {
+					req.Tun.OutboundInterface = physIf
+					e.AppendLog("info", "tun", fmt.Sprintf("Сокеты ядра привязаны к физическому интерфейсу: %s", physIf))
+				}
+			}
+		}
+		e.preResolveTunHostsLocked(&req)
+	}
+
+	xrayCfg, cfgBytes, err := configbuilder.LoadXrayConfig(req)
+	if err != nil {
+		e.emitErrorLocked("XRAY_LOAD_ERROR", err.Error())
+		return err
+	}
+
+	// Extract actual bound ports (in case requested 10808/10809 were occupied by another client)
+	var builtCfg struct {
+		Inbounds []struct {
+			Tag  string `json:"tag"`
+			Port int    `json:"port"`
+		} `json:"inbounds"`
+	}
+	if jsonErr := json.Unmarshal(cfgBytes, &builtCfg); jsonErr == nil {
+		for _, ib := range builtCfg.Inbounds {
+			if ib.Tag == "socks-in" && ib.Port > 0 {
+				req.Advanced.SocksPort = ib.Port
+			} else if ib.Tag == "http-in" && ib.Port > 0 {
+				req.Advanced.HTTPPort = ib.Port
+			}
+		}
+	}
+
+	inst, err := core.New(xrayCfg)
+	if err != nil {
+		e.emitErrorLocked("XRAY_INIT_ERROR", err.Error())
+		return err
+	}
+	// Xray's app/log overrides the global log handler during core.New; re-attach our bridge.
+	xlog.RegisterHandler(xrayLogBridge{eng: e})
+
+	if err := inst.Start(); err != nil {
+		_ = inst.Close()
+		e.emitErrorLocked("XRAY_START_ERROR", err.Error())
+		return err
+	}
+	xlog.RegisterHandler(xrayLogBridge{eng: e})
+
+	if req.TunnelMode == types.TunnelModeSystemProxy {
+		httpPort := req.Advanced.HTTPPort
+		if httpPort <= 0 {
+			httpPort = 10809
+		}
+		if err := sysproxy.Enable(httpPort); err != nil {
+			_ = inst.Close()
+			e.emitErrorLocked("SYSPROXY_ERROR", err.Error())
+			return err
+		}
+	} else if req.TunnelMode == types.TunnelModeTun && e.tun != nil {
+		if err := e.tun.Start(req); err != nil {
+			_ = inst.Close()
+			e.emitErrorLocked("TUN_START_ERROR", err.Error())
+			return err
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	e.inst = inst
+	e.cancel = cancel
+	e.lastRx = 0
+	e.lastTx = 0
+
+	socksPort := req.Advanced.SocksPort
+	if socksPort <= 0 {
+		socksPort = 10808
+	}
+	httpPort := req.Advanced.HTTPPort
+	if httpPort <= 0 {
+		httpPort = 10809
+	}
+
+	e.emitStateLocked(types.VpnStatus{
+		State:       types.StateConnected,
+		ConnectedAt: time.Now().Unix(),
+		NodeID:      req.NodeID,
+		TunnelMode:  req.TunnelMode,
+		SocksPort:   socksPort,
+		HTTPPort:    httpPort,
+	})
+	e.AppendLog("info", "core", fmt.Sprintf("Туннель запущен (режим: %s, нода #%d, SOCKS:%d, HTTP:%d)", req.TunnelMode, req.NodeID, socksPort, httpPort))
+
+	go e.statsLoop(ctx, inst)
+	return nil
+}
+
+// Stop shuts down the active Xray instance, TUN bridge, and Windows System Proxy.
+func (e *Engine) Stop() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.stopLocked()
+}
+
+// Restart cleanly stops and starts with a new configuration.
+func (e *Engine) Restart(req types.StartRequest) error {
+	if err := e.Stop(); err != nil {
+		return err
+	}
+	return e.Start(req)
+}
+
+// Status returns a snapshot of the current VPN status.
+func (e *Engine) Status() types.VpnStatus {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.status
+}
+
+// ActiveOutboundInterface returns the detected physical outbound interface name (if available).
+func (e *Engine) ActiveOutboundInterface() string {
+	if det, ok := e.tun.(OutboundInterfaceDetector); ok {
+		return det.DetectOutboundInterface()
+	}
+	return ""
+}
+
+// RecentLogs returns up to the last 1000 buffered log entries.
+func (e *Engine) RecentLogs() []types.LogEntry {
+	e.logMu.Lock()
+	defer e.logMu.Unlock()
+	out := make([]types.LogEntry, len(e.logs))
+	copy(out, e.logs)
+	return out
+}
+
+// AppendLog records a log entry in the ring buffer and notifies listeners.
+func (e *Engine) AppendLog(level, source, message string) {
+	entry := types.LogEntry{
+		Timestamp: time.Now().Unix(),
+		Level:     level,
+		Source:    source,
+		Message:   message,
+	}
+	e.logMu.Lock()
+	if len(e.logs) >= 500 {
+		copy(e.logs, e.logs[1:])
+		e.logs[len(e.logs)-1] = entry
+	} else {
+		e.logs = append(e.logs, entry)
+	}
+	e.logMu.Unlock()
+
+	if e.cb != nil {
+		e.cb.OnLog(entry)
+	}
+}
+
+func (e *Engine) stopLocked() error {
+	if e.status.State == types.StateDisconnected && e.inst == nil {
+		_ = sysproxy.Disable()
+		return nil
+	}
+
+	e.emitStateLocked(types.VpnStatus{State: types.StateDisconnecting})
+	if e.cancel != nil {
+		e.cancel()
+		e.cancel = nil
+	}
+	if e.tun != nil {
+		_ = e.tun.Stop()
+	}
+	_ = sysproxy.Disable()
+
+	if e.inst != nil {
+		_ = e.inst.Close()
+		e.inst = nil
+	}
+
+	e.emitStateLocked(types.VpnStatus{State: types.StateDisconnected})
+	e.AppendLog("info", "core", "Туннель остановлен")
+	return nil
+}
+
+func (e *Engine) statsLoop(ctx context.Context, inst *core.Instance) {
+	const (
+		activeInterval = time.Second
+		idleInterval   = 3 * time.Second
+	)
+	currentInterval := activeInterval
+	ticker := time.NewTicker(currentInterval)
+	defer ticker.Stop()
+
+	sm, _ := inst.GetFeature(stats.ManagerType()).(stats.Manager)
+	var lastDirectRx, lastDirectTx int64
+	idleTicks := 0
+	idleBroadcasted := false
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if sm == nil {
+				continue
+			}
+			var rxTotal, txTotal, directRx, directTx int64
+			if c := sm.GetCounter("outbound>>>proxy>>>traffic>>>downlink"); c != nil {
+				rxTotal = c.Value()
+			}
+			if c := sm.GetCounter("outbound>>>proxy>>>traffic>>>uplink"); c != nil {
+				txTotal = c.Value()
+			}
+			if c := sm.GetCounter("outbound>>>direct>>>traffic>>>downlink"); c != nil {
+				directRx = c.Value()
+			}
+			if c := sm.GetCounter("outbound>>>direct>>>traffic>>>uplink"); c != nil {
+				directTx = c.Value()
+			}
+			rxBps := rxTotal - e.lastRx
+			txBps := txTotal - e.lastTx
+			if rxBps < 0 {
+				rxBps = 0
+			}
+			if txBps < 0 {
+				txBps = 0
+			}
+			directChanged := directRx != lastDirectRx || directTx != lastDirectTx
+			e.lastRx = rxTotal
+			e.lastTx = txTotal
+			lastDirectRx = directRx
+			lastDirectTx = directTx
+
+			if rxBps == 0 && txBps == 0 && !directChanged {
+				idleTicks++
+				if idleTicks >= 5 && currentInterval != idleInterval {
+					currentInterval = idleInterval
+					ticker.Reset(currentInterval)
+				}
+				if idleBroadcasted {
+					continue
+				}
+				idleBroadcasted = true
+			} else {
+				idleTicks = 0
+				idleBroadcasted = false
+				if currentInterval != activeInterval {
+					currentInterval = activeInterval
+					ticker.Reset(currentInterval)
+				}
+			}
+
+			if e.cb != nil {
+				e.cb.OnStats(types.TrafficStats{
+					RxBps:         rxBps,
+					TxBps:         txBps,
+					RxTotal:       rxTotal,
+					TxTotal:       txTotal,
+					DirectRxTotal: directRx,
+					DirectTxTotal: directTx,
+				})
+			}
+		}
+	}
+}
+
+func (e *Engine) emitStateLocked(st types.VpnStatus) {
+	e.status = st
+	if e.cb != nil {
+		e.cb.OnState(st)
+	}
+}
+
+func (e *Engine) emitErrorLocked(code, msg string) {
+	e.AppendLog("error", "core", fmt.Sprintf("[%s] %s", code, msg))
+	e.emitStateLocked(types.VpnStatus{
+		State:     types.StateError,
+		ErrorCode: code,
+		ErrorMsg:  msg,
+	})
+}
+
+func (e *Engine) preResolveTunHostsLocked(req *types.StartRequest) {
+	candidates := []string{}
+	if host := extractOutboundHost(req.OutboundJSON); host != "" {
+		candidates = append(candidates, host)
+	}
+	if req.DNS.RemoteDomain != "" {
+		if u, err := url.Parse(req.DNS.RemoteDomain); err == nil && u.Hostname() != "" {
+			candidates = append(candidates, u.Hostname())
+		} else if !strings.Contains(req.DNS.RemoteDomain, "/") {
+			candidates = append(candidates, req.DNS.RemoteDomain)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	if req.DNS.ResolvedHosts == nil {
+		req.DNS.ResolvedHosts = map[string][]string{}
+	}
+	seen := map[string]struct{}{}
+	for _, host := range candidates {
+		h := strings.TrimSpace(host)
+		if h == "" {
+			continue
+		}
+		if _, dup := seen[h]; dup {
+			continue
+		}
+		seen[h] = struct{}{}
+		if net.ParseIP(h) != nil {
+			continue
+		}
+		ips, err := net.LookupIP(h)
+		if err != nil {
+			e.AppendLog("warn", "tun", fmt.Sprintf("Пред-резолв %s не удался: %v", h, err))
+			continue
+		}
+		var v4s []string
+		for _, ip := range ips {
+			if v4 := ip.To4(); v4 != nil {
+				v4s = append(v4s, v4.String())
+			}
+		}
+		if len(v4s) > 0 {
+			req.DNS.ResolvedHosts[h] = v4s
+			e.AppendLog("info", "tun", fmt.Sprintf("DNS пред-резолв: %s -> %s", h, strings.Join(v4s, ", ")))
+		}
+	}
+}
+
+func extractOutboundHost(raw json.RawMessage) string {
+	var ob map[string]any
+	if err := json.Unmarshal(raw, &ob); err != nil {
+		return ""
+	}
+	settings, _ := ob["settings"].(map[string]any)
+	if settings == nil {
+		return ""
+	}
+	for _, key := range []string{"vnext", "servers"} {
+		if arr, ok := settings[key].([]any); ok && len(arr) > 0 {
+			if m, ok := arr[0].(map[string]any); ok {
+				if addr, _ := m["address"].(string); addr != "" {
+					return addr
+				}
+			}
+		}
+	}
+	addr, _ := settings["address"].(string)
+	return addr
+}

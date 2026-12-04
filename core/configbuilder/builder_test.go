@@ -1,0 +1,228 @@
+package configbuilder
+
+import (
+	"encoding/json"
+	"net"
+	"testing"
+
+	"frieren.vpn/core/types"
+	_ "github.com/xtls/xray-core/main/distro/all"
+)
+
+func TestBuildXrayConfigFragmentFakeDNSAndVisionMuxGuard(t *testing.T) {
+	// Vision flow must suppress Mux to keep XTLS Vision valid, while Fragment creates a dialerProxy.
+	outbound := json.RawMessage(`{
+		"tag": "proxy",
+		"protocol": "vless",
+		"settings": {
+			"vnext": [{
+				"address": "1.2.3.4",
+				"port": 443,
+				"users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none", "flow": "xtls-rprx-vision"}]
+			}]
+		},
+		"streamSettings": {"network": "tcp", "security": "reality", "realitySettings": {"serverName": "google.com", "fingerprint": "chrome", "publicKey": "n8PWdAz7vVxt426yzLmJM1xBHbSJbXrRIDAzUR9YD14", "shortId": "331415"}}
+	}`)
+
+	rawCfg, err := BuildXrayConfig(types.StartRequest{
+		NodeID:       1,
+		TunnelMode:   types.TunnelModeTun,
+		OutboundJSON: outbound,
+		Routing: types.RoutingConfig{
+			GlobalProxy:    true,
+			DomainStrategy: "IPIfNonMatch",
+			Rules: []types.RoutingRule{
+				{Type: "geosite", Value: "category-ru", Action: "direct"},
+				{Type: "geoip", Value: "ru", Action: "direct"},
+				{Type: "geosite", Value: "category-ads-all", Action: "block"},
+			},
+		},
+		DNS: types.DnsConfig{
+			RemoteType:   "DoH",
+			RemoteDomain: "https://cloudflare-dns.com/dns-query",
+			DomesticIP:   "77.88.8.8",
+			FakeDNS:      true,
+		},
+		Advanced: types.AdvancedConfig{
+			Fragment:  types.FragmentConfig{Enabled: true, Packets: "tlshello", Length: "10-20", Interval: "10-20"},
+			Mux:       types.MuxConfig{Enabled: true, Concurrency: 8},
+			Sniffing:  true,
+			SocksPort: 10808,
+			HTTPPort:  10809,
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildXrayConfig failed: %v", err)
+	}
+
+	var cfg map[string]any
+	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+		t.Fatalf("invalid generated JSON: %v", err)
+	}
+
+	if _, ok := cfg["fakedns"]; !ok {
+		t.Fatalf("expected fakedns section in config")
+	}
+
+	outbounds := cfg["outbounds"].([]any)
+	proxy := outbounds[0].(map[string]any)
+	if _, hasMux := proxy["mux"]; hasMux {
+		t.Fatalf("mux must not be injected when xtls-rprx-vision flow is used")
+	}
+
+	ss := proxy["streamSettings"].(map[string]any)
+	sockopt := ss["sockopt"].(map[string]any)
+	if sockopt["dialerProxy"] != "fragment" {
+		t.Fatalf("expected dialerProxy=fragment, got %v", sockopt["dialerProxy"])
+	}
+
+	foundFragmentOutbound := false
+	for _, ob := range outbounds {
+		m := ob.(map[string]any)
+		if m["tag"] == "fragment" {
+			foundFragmentOutbound = true
+		}
+	}
+	if !foundFragmentOutbound {
+		t.Fatalf("expected fragment outbound to be present")
+	}
+
+	if _, _, err := LoadXrayConfig(types.StartRequest{
+		NodeID:       1,
+		TunnelMode:   types.TunnelModeTun,
+		OutboundJSON: outbound,
+		Routing:      types.RoutingConfig{GlobalProxy: true},
+		Advanced: types.AdvancedConfig{
+			AllowInsecure: true,
+			SocksPort:     0,
+			HTTPPort:      0,
+		},
+	}); err != nil {
+		t.Fatalf("LoadXrayConfig failed without geo assets / with allowInsecure: %v", err)
+	}
+}
+
+func TestAutoPortFallbackAndIPv6DNS(t *testing.T) {
+	// Occupy a port to verify pickAvailablePort chooses another free port cleanly.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	busyPort := ln.Addr().(*net.TCPAddr).Port
+
+	outbound := json.RawMessage(`{
+		"tag": "proxy",
+		"protocol": "vless",
+		"settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+		"streamSettings": {"network": "tcp", "security": "none"}
+	}`)
+
+	rawCfg, err := BuildXrayConfig(types.StartRequest{
+		OutboundJSON: outbound,
+		Routing:      types.RoutingConfig{GlobalProxy: true},
+		Advanced: types.AdvancedConfig{
+			IPv6Mode:  "enable",
+			SocksPort: busyPort,
+			HTTPPort:  0,
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildXrayConfig failed: %v", err)
+	}
+
+	var cfg map[string]any
+	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	dns := cfg["dns"].(map[string]any)
+	if dns["queryStrategy"] != "UseIP" {
+		t.Fatalf("expected UseIP for ipv6Mode=enable, got %v", dns["queryStrategy"])
+	}
+	inbounds := cfg["inbounds"].([]any)
+	socksIn := inbounds[0].(map[string]any)
+	chosenPort := int(socksIn["port"].(float64))
+	if chosenPort == busyPort || chosenPort <= 0 {
+		t.Fatalf("expected fallback free port != %d, got %d", busyPort, chosenPort)
+	}
+}
+
+func TestLegacyHysteria2NormalizationAndTunSockopt(t *testing.T) {
+	legacyHy2 := json.RawMessage(`{
+		"tag": "proxy",
+		"protocol": "hysteria2",
+		"settings": {
+			"address": "hy2.example.com",
+			"port": 443,
+			"password": "secret-password",
+			"sni": "hy2.example.com",
+			"insecure": true,
+			"obfs": "salamander",
+			"obfs_pwd": "obfs-secret"
+		}
+	}`)
+
+	req := types.StartRequest{
+		NodeID:     2,
+		TunnelMode: types.TunnelModeTun,
+		Tun: types.TunConfig{
+			OutboundInterface: "Wi-Fi",
+		},
+		OutboundJSON: legacyHy2,
+		Routing:      types.RoutingConfig{GlobalProxy: true},
+		DNS: types.DnsConfig{
+			FakeDNS: true,
+			ResolvedHosts: map[string][]string{
+				"hy2.example.com": {"1.2.3.4"},
+			},
+		},
+	}
+
+	if _, _, err := LoadXrayConfig(req); err != nil {
+		t.Fatalf("LoadXrayConfig failed for legacy hysteria2: %v", err)
+	}
+
+	rawCfg, err := BuildXrayConfig(req)
+	if err != nil {
+		t.Fatalf("BuildXrayConfig failed: %v", err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	outbounds := cfg["outbounds"].([]any)
+	proxy := outbounds[0].(map[string]any)
+	if proxy["protocol"] != "hysteria" {
+		t.Fatalf("expected protocol hysteria, got %v", proxy["protocol"])
+	}
+	ss := proxy["streamSettings"].(map[string]any)
+	sockopt := ss["sockopt"].(map[string]any)
+	if sockopt["interface"] != "Wi-Fi" {
+		t.Fatalf("expected proxy sockopt.interface=Wi-Fi, got %v", sockopt["interface"])
+	}
+	if sockopt["domainStrategy"] != "UseIPv4" {
+		t.Fatalf("expected proxy sockopt.domainStrategy=UseIPv4 in TUN mode, got %v", sockopt["domainStrategy"])
+	}
+	dnsMap := cfg["dns"].(map[string]any)
+	hostsMap := dnsMap["hosts"].(map[string]any)
+	if _, hasHost := hostsMap["hy2.example.com"]; !hasHost {
+		t.Fatalf("expected pre-resolved hy2.example.com in dns.hosts")
+	}
+	if _, ok := ss["finalmask"]; !ok {
+		t.Fatalf("expected finalmask for salamander obfs")
+	}
+
+	// Verify system_proxy disables FakeDNS automatically
+	req.TunnelMode = types.TunnelModeSystemProxy
+	sysRaw, err := BuildXrayConfig(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sysCfg map[string]any
+	if err := json.Unmarshal(sysRaw, &sysCfg); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasFake := sysCfg["fakedns"]; hasFake {
+		t.Fatalf("system_proxy mode must disable fakedns")
+	}
+}

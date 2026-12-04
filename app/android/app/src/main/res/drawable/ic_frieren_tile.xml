@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Frieren crescent staff silhouette for Android Quick Settings Tile -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13,2C9.13,2 6,5.13 6,9c0,2.76 1.6,5.14 3.92,6.28L9.92,22h2.16l0,-6.18C12.38,15.94 12.69,16 13,16c2.65,0 4.95,-1.47 6.14,-3.64l-1.9,-1.04C16.43,12.82 14.84,13.85 13,13.85c-2.68,0 -4.85,-2.17 -4.85,-4.85c0,-2.68 2.17,-4.85 4.85,-4.85c1.84,0 3.43,1.03 4.24,2.53l1.9,-1.04C17.95,3.47 15.65,2 13,2zM13,7a2,2 0 1,0 0,4a2,2 0 1,0 0,-4z" />
+</vector>

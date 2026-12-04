@@ -1,0 +1,37 @@
+name: frieren_vpn
+description: FrierenVPN — кроссплатформенный Xray/VPN-клиент в стиле Happ с тематикой Frieren.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  sqflite: ^2.4.1
+  sqflite_common_ffi: ^2.3.4
+  path_provider: ^2.1.5
+  path: ^1.9.0
+  http: ^1.2.2
+  crypto: ^3.0.6
+  url_launcher: ^6.3.1
+  app_links: ^6.3.3
+  file_picker: ^8.1.7
+  mobile_scanner: ^6.0.2
+  tray_manager: ^0.3.2
+  window_manager: ^0.4.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/sprites/
+    - assets/icons/

@@ -1,0 +1,813 @@
+package configbuilder
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"frieren.vpn/core/types"
+	"github.com/xtls/xray-core/app/proxyman"
+	"github.com/xtls/xray-core/common/serial"
+	core "github.com/xtls/xray-core/core"
+	xconf "github.com/xtls/xray-core/infra/conf"
+	xtls "github.com/xtls/xray-core/transport/internet/tls"
+)
+
+// BuildXrayConfig generates a complete, valid Xray-core JSON configuration
+// from StartRequest (outbound + routing + DNS + Fragment + Mux + Stats).
+func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
+	// If this is a restricted JSON subscription containing a full Xray config, use it directly
+	// after ensuring stats/API are injected if needed.
+	if len(req.FullXrayJSON) > 0 {
+		var full map[string]any
+		if err := json.Unmarshal(req.FullXrayJSON, &full); err == nil {
+			injectStatsAndPolicy(full)
+			return json.MarshalIndent(full, "", "  ")
+		}
+	}
+
+	var proxyOutbound map[string]any
+	if err := json.Unmarshal(req.OutboundJSON, &proxyOutbound); err != nil {
+		return nil, fmt.Errorf("invalid outbound JSON: %w", err)
+	}
+	proxyOutbound["tag"] = "proxy"
+	normalizeOutbound(proxyOutbound)
+
+	// Strip allowInsecure from JSON (removed in Xray 26 JSON parser after 2026-06-01);
+	// LoadXrayConfig applies AllowInsecure on the protobuf tls.Config instead.
+	stripAllowInsecure(proxyOutbound)
+
+	directDomainStrategy := "UseIPv4"
+	if req.Advanced.IPv6Mode == "enable" {
+		directDomainStrategy = "UseIP"
+	}
+
+	// Apply Fragment via sockopt.dialerProxy -> fragment-out when enabled
+	// (skip if node already carries its own finalmask fragment config)
+	var outbounds []any
+	useGlobalFrag := req.Advanced.Fragment.Enabled && !hasFinalMask(proxyOutbound)
+	if useGlobalFrag {
+		setOutboundSockopt(proxyOutbound, "", directDomainStrategy, "fragment")
+	} else {
+		ds := ""
+		if req.TunnelMode == types.TunnelModeTun || req.Tun.OutboundInterface != "" {
+			ds = directDomainStrategy
+		}
+		setOutboundSockopt(proxyOutbound, req.Tun.OutboundInterface, ds, "")
+	}
+	setOutboundTCPNoDelay(proxyOutbound)
+
+	// Apply Mux (skip automatically when XTLS Vision flow is configured to avoid Xray error)
+	if req.Advanced.Mux.Enabled && !hasVisionFlow(proxyOutbound) {
+		concurrency := req.Advanced.Mux.Concurrency
+		if concurrency <= 0 {
+			concurrency = 8
+		}
+		proxyOutbound["mux"] = map[string]any{
+			"enabled":     true,
+			"concurrency": concurrency,
+		}
+	}
+
+	outbounds = append(outbounds, proxyOutbound)
+
+	directOutbound := map[string]any{
+		"tag":      "direct",
+		"protocol": "freedom",
+		"settings": map[string]any{
+			"domainStrategy": directDomainStrategy,
+		},
+	}
+	setOutboundSockopt(directOutbound, req.Tun.OutboundInterface, "", "")
+	setOutboundTCPNoDelay(directOutbound)
+	outbounds = append(outbounds, directOutbound)
+	outbounds = append(outbounds, map[string]any{
+		"tag":      "block",
+		"protocol": "blackhole",
+		"settings": map[string]any{
+			"response": map[string]any{"type": "http"},
+		},
+	})
+	outbounds = append(outbounds, map[string]any{
+		"tag":      "dns-out",
+		"protocol": "dns",
+	})
+
+	if useGlobalFrag {
+		fragSettings := map[string]any{
+			"fragment": map[string]any{
+				"packets":  nonEmpty(req.Advanced.Fragment.Packets, "tlshello"),
+				"length":   nonEmpty(req.Advanced.Fragment.Length, "10-20"),
+				"interval": nonEmpty(req.Advanced.Fragment.Interval, "10-20"),
+			},
+		}
+		if req.Advanced.Fragment.MaxSplit != "" {
+			fragSettings["fragment"].(map[string]any)["maxSplit"] = req.Advanced.Fragment.MaxSplit
+		}
+		fragSockopt := map[string]any{
+			"tcpNoDelay": true,
+			"mark":       255,
+		}
+		if req.TunnelMode == types.TunnelModeTun {
+			fragSockopt["domainStrategy"] = directDomainStrategy
+			if req.Tun.OutboundInterface != "" {
+				fragSockopt["interface"] = req.Tun.OutboundInterface
+			}
+		}
+		outbounds = append(outbounds, map[string]any{
+			"tag":      "fragment",
+			"protocol": "freedom",
+			"settings": fragSettings,
+			"streamSettings": map[string]any{
+				"sockopt": fragSockopt,
+			},
+		})
+	}
+
+	listenHost := "127.0.0.1"
+	if req.Advanced.LanSharing {
+		listenHost = "0.0.0.0"
+	}
+	socksPort := pickAvailablePort(listenHost, req.Advanced.SocksPort, 10808)
+	httpPort := pickAvailablePort(listenHost, req.Advanced.HTTPPort, 10809)
+	if httpPort == socksPort {
+		httpPort = pickAvailablePort(listenHost, 0, 0)
+	}
+	req.Advanced.SocksPort = socksPort
+	req.Advanced.HTTPPort = httpPort
+
+	sniffing := map[string]any{
+		"enabled":      req.Advanced.Sniffing,
+		"destOverride": []string{"http", "tls", "quic", "fakedns"},
+		"routeOnly":    false,
+	}
+
+	inbounds := []any{
+		map[string]any{
+			"tag":      "socks-in",
+			"listen":   listenHost,
+			"port":     socksPort,
+			"protocol": "socks",
+			"settings": map[string]any{
+				"auth": "noauth",
+				"udp":  true,
+			},
+			"sniffing": sniffing,
+		},
+		map[string]any{
+			"tag":      "http-in",
+			"listen":   listenHost,
+			"port":     httpPort,
+			"protocol": "http",
+			"sniffing": sniffing,
+		},
+	}
+
+	useFakeDNS := req.DNS.FakeDNS && req.TunnelMode != types.TunnelModeSystemProxy
+	dnsCfgInput := req.DNS
+	dnsCfgInput.FakeDNS = useFakeDNS
+
+	cfg := map[string]any{
+		"outbounds": outbounds,
+		"dns":       buildDNS(dnsCfgInput, req.Routing, req.Advanced.IPv6Mode),
+		"routing":   buildRouting(req.Routing),
+	}
+
+	if !req.Advanced.DisableLog {
+		cfg["log"] = map[string]any{
+			"loglevel": "info",
+		}
+		cfg["inbounds"] = inbounds
+		injectStatsAndPolicy(cfg)
+	} else {
+		cfg["inbounds"] = []any{}
+	}
+
+	if useFakeDNS {
+		cfg["fakedns"] = []any{
+			map[string]any{
+				"ipPool":   "198.18.0.0/15",
+				"poolSize": 65535,
+			},
+		}
+	}
+
+	return json.MarshalIndent(cfg, "", "  ")
+}
+
+// LoadXrayConfig builds JSON, parses it into *core.Config, and safely applies AllowInsecure
+// directly on the TLS protobuf (bypassing Xray 26's JSON date check).
+func LoadXrayConfig(req types.StartRequest) (*core.Config, []byte, error) {
+	wantAllowInsecure := req.Advanced.AllowInsecure || outboundHasAllowInsecure(req.OutboundJSON)
+	cfgBytes, err := BuildXrayConfig(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	xrayCfg, err := core.LoadConfig("json", bytes.NewReader(cfgBytes))
+	if err != nil {
+		return nil, cfgBytes, err
+	}
+	if wantAllowInsecure {
+		applyAllowInsecureToConfig(xrayCfg)
+	}
+	return xrayCfg, cfgBytes, nil
+}
+
+// PingOutboundEntry binds a validated outbound tag to a node ID for shared-core batch pinging.
+type PingOutboundEntry struct {
+	NodeID        int64
+	InboundTag    string
+	OutboundTag   string
+	AllowInsecure bool
+}
+
+// LoadMultiOutboundPingConfig builds a single lightweight *core.Config containing all
+// valid node outbounds (each reachable via its own ping-in-i -> ping-out-i routing rule),
+// avoiding concurrent core.New() global dnsClient/obm races.
+func LoadMultiOutboundPingConfig(
+	nodes []types.NodeTarget,
+	resolvedHosts map[string][]string,
+	directIf string,
+	allowInsecure bool,
+) (*core.Config, []PingOutboundEntry, error) {
+	var outbounds []any
+	var rules []any
+	var entries []PingOutboundEntry
+	allowMap := map[int]bool{}
+
+	for i, n := range nodes {
+		if len(n.OutboundJSON) == 0 {
+			continue
+		}
+		var ob map[string]any
+		if err := json.Unmarshal(n.OutboundJSON, &ob); err != nil {
+			continue
+		}
+		normalizeOutbound(ob)
+		allowIns := allowInsecure || outboundHasAllowInsecure(n.OutboundJSON)
+		stripAllowInsecure(ob)
+
+		inTag := fmt.Sprintf("ping-in-%d", i)
+		outTag := fmt.Sprintf("ping-out-%d", i)
+		ob["tag"] = outTag
+		ds := ""
+		if directIf != "" {
+			ds = "UseIPv4"
+		}
+		setOutboundSockopt(ob, directIf, ds, "")
+		setOutboundTCPNoDelay(ob)
+
+		// Validate individually so one malformed node never breaks the batch.
+		singleReq := types.StartRequest{
+			NodeID:       n.ID,
+			TunnelMode:   types.TunnelModeSystemProxy,
+			OutboundJSON: n.OutboundJSON,
+			Routing:      types.RoutingConfig{GlobalProxy: true},
+			DNS: types.DnsConfig{
+				RemoteType:    "DoU",
+				RemoteIP:      "1.1.1.1",
+				DomesticIP:    "77.88.8.8",
+				ResolvedHosts: resolvedHosts,
+			},
+			Advanced: types.AdvancedConfig{DisableLog: true},
+		}
+		if _, _, err := LoadXrayConfig(singleReq); err != nil {
+			continue
+		}
+
+		idx := len(outbounds)
+		allowMap[idx] = allowIns
+		outbounds = append(outbounds, ob)
+		rules = append(rules, map[string]any{
+			"type":        "field",
+			"inboundTag":  []string{inTag},
+			"outboundTag": outTag,
+		})
+		entries = append(entries, PingOutboundEntry{
+			NodeID:        n.ID,
+			InboundTag:    inTag,
+			OutboundTag:   outTag,
+			AllowInsecure: allowIns,
+		})
+	}
+
+	if len(outbounds) == 0 {
+		return nil, nil, fmt.Errorf("no valid outbounds for ping batch")
+	}
+
+	dnsCfg := buildDNS(types.DnsConfig{
+		RemoteType:    "DoU",
+		RemoteIP:      "1.1.1.1",
+		DomesticIP:    "77.88.8.8",
+		ResolvedHosts: resolvedHosts,
+	}, types.RoutingConfig{GlobalProxy: true}, "prefer_v4")
+
+	cfgMap := map[string]any{
+		"inbounds":  []any{},
+		"outbounds": outbounds,
+		"dns":       dnsCfg,
+		"routing": map[string]any{
+			"domainStrategy": "AsIs",
+			"rules":          rules,
+		},
+	}
+	cfgBytes, err := json.Marshal(cfgMap)
+	if err != nil {
+		return nil, nil, err
+	}
+	xrayCfg, err := core.LoadConfig("json", bytes.NewReader(cfgBytes))
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, ob := range xrayCfg.Outbound {
+		if allowMap[i] && ob.SenderSettings != nil {
+			applyAllowInsecureToOutbound(ob)
+		}
+	}
+	return xrayCfg, entries, nil
+}
+
+// normalizeOutbound upgrades legacy DB outbound schemas (e.g. pre-Xray-26 "hysteria2")
+// to Xray 26's supported outbound JSON format.
+func normalizeOutbound(ob map[string]any) {
+	proto, _ := ob["protocol"].(string)
+	if !strings.EqualFold(proto, "hysteria2") {
+		return
+	}
+	settings, _ := ob["settings"].(map[string]any)
+	addr, _ := settings["address"].(string)
+	port := settings["port"]
+	password, _ := settings["password"].(string)
+	sni, _ := settings["sni"].(string)
+	if sni == "" {
+		sni = addr
+	}
+	insecure, _ := settings["insecure"].(bool)
+	obfs, _ := settings["obfs"].(string)
+	obfsPwd, _ := settings["obfs_pwd"].(string)
+
+	// Also inspect existing streamSettings if present.
+	if ss, ok := ob["streamSettings"].(map[string]any); ok {
+		if password == "" {
+			if hs, ok := ss["hysteriaSettings"].(map[string]any); ok {
+				password, _ = hs["auth"].(string)
+			}
+		}
+		if tlsMap, ok := ss["tlsSettings"].(map[string]any); ok {
+			if sn, ok := tlsMap["serverName"].(string); ok && sn != "" {
+				sni = sn
+			}
+			if ins, ok := tlsMap["allowInsecure"].(bool); ok && ins {
+				insecure = true
+			}
+		}
+	}
+
+	tlsCfg := map[string]any{
+		"serverName": sni,
+		"alpn":       []string{"h3"},
+	}
+	if insecure {
+		tlsCfg["allowInsecure"] = true
+	}
+
+	stream := map[string]any{
+		"network":  "hysteria",
+		"security": "tls",
+		"hysteriaSettings": map[string]any{
+			"version": 2,
+			"auth":    password,
+		},
+		"tlsSettings": tlsCfg,
+	}
+	if strings.EqualFold(obfs, "salamander") && obfsPwd != "" {
+		stream["finalmask"] = map[string]any{
+			"udp": []any{
+				map[string]any{
+					"type": "salamander",
+					"settings": map[string]any{
+						"password": obfsPwd,
+					},
+				},
+			},
+		}
+	}
+
+	ob["protocol"] = "hysteria"
+	ob["settings"] = map[string]any{
+		"version": 2,
+		"address": addr,
+		"port":    port,
+	}
+	ob["streamSettings"] = stream
+}
+
+func setOutboundInterface(ob map[string]any, ifName string) {
+	setOutboundSockopt(ob, ifName, "", "")
+}
+
+func setOutboundSockopt(ob map[string]any, ifName, domainStrategy, dialerProxy string) {
+	if ob == nil {
+		return
+	}
+	if ifName == "" && domainStrategy == "" && dialerProxy == "" {
+		return
+	}
+	ss, _ := ob["streamSettings"].(map[string]any)
+	if ss == nil {
+		ss = map[string]any{}
+		ob["streamSettings"] = ss
+	}
+	sockopt, _ := ss["sockopt"].(map[string]any)
+	if sockopt == nil {
+		sockopt = map[string]any{}
+		ss["sockopt"] = sockopt
+	}
+	if ifName != "" {
+		if _, exists := sockopt["interface"]; !exists {
+			sockopt["interface"] = ifName
+		}
+	}
+	if domainStrategy != "" {
+		if _, exists := sockopt["domainStrategy"]; !exists {
+			sockopt["domainStrategy"] = domainStrategy
+		}
+	}
+	if dialerProxy != "" {
+		sockopt["dialerProxy"] = dialerProxy
+	}
+}
+
+func stripAllowInsecure(ob map[string]any) {
+	if ss, ok := ob["streamSettings"].(map[string]any); ok {
+		if tlsCfg, ok := ss["tlsSettings"].(map[string]any); ok {
+			delete(tlsCfg, "allowInsecure")
+		}
+	}
+}
+
+func outboundHasAllowInsecure(raw json.RawMessage) bool {
+	var ob map[string]any
+	if err := json.Unmarshal(raw, &ob); err != nil {
+		return false
+	}
+	normalizeOutbound(ob)
+	if ss, ok := ob["streamSettings"].(map[string]any); ok {
+		if tlsCfg, ok := ss["tlsSettings"].(map[string]any); ok {
+			v, _ := tlsCfg["allowInsecure"].(bool)
+			return v
+		}
+	}
+	return false
+}
+
+func applyAllowInsecureToConfig(cfg *core.Config) {
+	for _, ob := range cfg.Outbound {
+		applyAllowInsecureToOutbound(ob)
+	}
+}
+
+func applyAllowInsecureToOutbound(ob *core.OutboundHandlerConfig) {
+	if ob.SenderSettings == nil {
+		return
+	}
+	inst, err := ob.SenderSettings.GetInstance()
+	if err != nil {
+		return
+	}
+	sc, ok := inst.(*proxyman.SenderConfig)
+	if !ok || sc.StreamSettings == nil {
+		return
+	}
+	changed := false
+	for i, sec := range sc.StreamSettings.SecuritySettings {
+		secInst, err := sec.GetInstance()
+		if err != nil {
+			continue
+		}
+		if tlsCfg, ok := secInst.(*xtls.Config); ok {
+			tlsCfg.AllowInsecure = true
+			sc.StreamSettings.SecuritySettings[i] = serial.ToTypedMessage(tlsCfg)
+			changed = true
+		}
+	}
+	if changed {
+		ob.SenderSettings = serial.ToTypedMessage(sc)
+	}
+}
+
+func pickAvailablePort(host string, preferred, fallback int) int {
+	candidates := []int{}
+	if preferred > 0 {
+		candidates = append(candidates, preferred)
+	} else if fallback > 0 {
+		candidates = append(candidates, fallback)
+	}
+	for _, p := range candidates {
+		if ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", host, p)); err == nil {
+			_ = ln.Close()
+			return p
+		}
+	}
+	if ln, err := net.Listen("tcp", fmt.Sprintf("%s:0", host)); err == nil {
+		port := ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+		return port
+	}
+	if preferred > 0 {
+		return preferred
+	}
+	return fallback
+}
+
+func isValidGeoRule(geoDir, ruleType, val string) bool {
+	if geoDir == "" {
+		return false
+	}
+	prev := os.Getenv("XRAY_LOCATION_ASSET")
+	_ = os.Setenv("XRAY_LOCATION_ASSET", filepath.Clean(geoDir))
+	defer func() {
+		if prev != "" {
+			_ = os.Setenv("XRAY_LOCATION_ASSET", prev)
+		}
+	}()
+
+	rule := map[string]any{
+		"type":        "field",
+		"outboundTag": "direct",
+	}
+	if ruleType == "geoip" {
+		rule["ip"] = []string{val}
+	} else {
+		rule["domain"] = []string{val}
+	}
+	raw, _ := json.Marshal(rule)
+	rc := &xconf.RouterConfig{
+		RuleList: []json.RawMessage{raw},
+	}
+	_, err := rc.Build()
+	return err == nil
+}
+
+func hasGeoAsset(geoDir, file string) bool {
+	if geoDir == "" {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(geoDir, file))
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
+func buildDNS(d types.DnsConfig, r types.RoutingConfig, ipv6Mode string) map[string]any {
+	remoteAddr := nonEmpty(d.RemoteDomain, nonEmpty(d.RemoteIP, "https://cloudflare-dns.com/dns-query"))
+	if strings.EqualFold(d.RemoteType, "DoU") || strings.EqualFold(d.RemoteType, "UDP") {
+		remoteAddr = nonEmpty(d.RemoteIP, "1.1.1.1")
+	}
+	domesticAddr := nonEmpty(d.DomesticIP, "77.88.8.8")
+	hasGeoSite := hasGeoAsset(r.GeoDir, "geosite.dat")
+
+	var directDomains []string
+	for _, rule := range r.Rules {
+		if rule.Action == "direct" {
+			if rule.Type == "geosite" {
+				if !hasGeoSite {
+					continue
+				}
+				formatted := formatXrayRuleValue(rule)
+				if !isValidGeoRule(r.GeoDir, "geosite", formatted) {
+					continue
+				}
+			}
+			if formatted := formatXrayRuleValue(rule); formatted != "" && !strings.HasPrefix(rule.Type, "ip") && rule.Type != "geoip" {
+				directDomains = append(directDomains, formatted)
+			}
+		}
+	}
+
+	servers := []any{}
+	if d.FakeDNS {
+		servers = append(servers, "fakedns")
+	}
+	servers = append(servers, remoteAddr)
+	if len(directDomains) > 0 {
+		servers = append(servers, map[string]any{
+			"address": domesticAddr,
+			"domains": directDomains,
+		})
+	} else if hasGeoSite && isValidGeoRule(r.GeoDir, "geosite", "geosite:private") {
+		servers = append(servers, map[string]any{
+			"address": domesticAddr,
+			"domains": []string{"geosite:private"},
+		})
+	}
+
+	qs := "UseIPv4"
+	if ipv6Mode == "enable" {
+		qs = "UseIP"
+	}
+
+	dnsCfg := map[string]any{
+		"servers":       servers,
+		"queryStrategy": qs,
+		"disableCache":  d.DisableCache,
+	}
+	hosts := map[string]any{
+		"cloudflare-dns.com": []string{"1.1.1.1", "1.0.0.1"},
+		"dns.google":         []string{"8.8.8.8", "8.8.4.4"},
+	}
+	for k, ips := range d.ResolvedHosts {
+		if len(ips) > 0 {
+			hosts[k] = ips
+		}
+	}
+	for k, v := range d.Hosts {
+		hosts[k] = v
+	}
+	dnsCfg["hosts"] = hosts
+	return dnsCfg
+}
+
+func buildRouting(r types.RoutingConfig) map[string]any {
+	strategy := nonEmpty(r.DomainStrategy, "IPIfNonMatch")
+	hasGeoIP := hasGeoAsset(r.GeoDir, "geoip.dat")
+	hasGeoSite := hasGeoAsset(r.GeoDir, "geosite.dat")
+
+	var rules []any
+	// Always pass client DNS queries from local inbounds through dns-out (never internal Xray DNS queries).
+	rules = append(rules, map[string]any{
+		"type":        "field",
+		"inboundTag":  []string{"socks-in", "http-in"},
+		"port":        "53",
+		"network":     "udp",
+		"outboundTag": "dns-out",
+	})
+	// Local/private IP ranges always direct
+	if hasGeoIP && isValidGeoRule(r.GeoDir, "geoip", "geoip:private") {
+		rules = append(rules, map[string]any{
+			"type":        "field",
+			"ip":          []string{"geoip:private"},
+			"outboundTag": "direct",
+		})
+	} else {
+		rules = append(rules, map[string]any{
+			"type":        "field",
+			"ip":          []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"},
+			"outboundTag": "direct",
+		})
+	}
+
+	for _, rule := range r.Rules {
+		val := formatXrayRuleValue(rule)
+		if val == "" {
+			continue
+		}
+		if rule.Type == "geoip" {
+			if !hasGeoIP || !isValidGeoRule(r.GeoDir, "geoip", val) {
+				continue
+			}
+		}
+		if rule.Type == "geosite" {
+			if !hasGeoSite || !isValidGeoRule(r.GeoDir, "geosite", val) {
+				continue
+			}
+		}
+		entry := map[string]any{
+			"type":        "field",
+			"outboundTag": nonEmpty(rule.Action, "proxy"),
+		}
+		if rule.Type == "ip_cidr" || rule.Type == "geoip" {
+			entry["ip"] = []string{val}
+		} else {
+			entry["domain"] = []string{val}
+		}
+		rules = append(rules, entry)
+	}
+
+	// Default catch-all rule
+	defaultTag := "proxy"
+	if !r.GlobalProxy {
+		defaultTag = "direct"
+	}
+	rules = append(rules, map[string]any{
+		"type":        "field",
+		"network":     "tcp,udp",
+		"outboundTag": defaultTag,
+	})
+
+	return map[string]any{
+		"domainStrategy": strategy,
+		"rules":          rules,
+	}
+}
+
+func formatXrayRuleValue(rule types.RoutingRule) string {
+	v := strings.TrimSpace(rule.Value)
+	if v == "" {
+		return ""
+	}
+	switch rule.Type {
+	case "geosite":
+		return "geosite:" + strings.TrimPrefix(v, "geosite:")
+	case "geoip":
+		return "geoip:" + strings.TrimPrefix(v, "geoip:")
+	case "domain":
+		return "full:" + strings.TrimPrefix(v, "full:")
+	case "domain_suffix":
+		return "domain:" + strings.TrimPrefix(v, "domain:")
+	case "domain_keyword":
+		return "keyword:" + strings.TrimPrefix(v, "keyword:")
+	case "domain_regex":
+		return "regexp:" + strings.TrimPrefix(v, "regexp:")
+	case "ip_cidr":
+		return v
+	default:
+		return v
+	}
+}
+
+func hasFinalMask(ob map[string]any) bool {
+	if ss, ok := ob["streamSettings"].(map[string]any); ok {
+		_, exists := ss["finalmask"]
+		return exists
+	}
+	return false
+}
+
+func hasVisionFlow(ob map[string]any) bool {
+	settings, ok := ob["settings"].(map[string]any)
+	if !ok {
+		return false
+	}
+	vnext, ok := settings["vnext"].([]any)
+	if !ok {
+		return false
+	}
+	for _, n := range vnext {
+		nm, ok := n.(map[string]any)
+		if !ok {
+			continue
+		}
+		users, ok := nm["users"].([]any)
+		if !ok {
+			continue
+		}
+		for _, u := range users {
+			um, ok := u.(map[string]any)
+			if !ok {
+				continue
+			}
+			if flow, _ := um["flow"].(string); strings.Contains(flow, "vision") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func setOutboundTCPNoDelay(ob map[string]any) {
+	if ob == nil {
+		return
+	}
+	ss, _ := ob["streamSettings"].(map[string]any)
+	if ss == nil {
+		ss = map[string]any{}
+		ob["streamSettings"] = ss
+	}
+	sockopt, _ := ss["sockopt"].(map[string]any)
+	if sockopt == nil {
+		sockopt = map[string]any{}
+		ss["sockopt"] = sockopt
+	}
+	if _, exists := sockopt["tcpNoDelay"]; !exists {
+		sockopt["tcpNoDelay"] = true
+	}
+}
+
+func injectStatsAndPolicy(cfg map[string]any) {
+	cfg["stats"] = map[string]any{}
+	cfg["policy"] = map[string]any{
+		"levels": map[string]any{
+			"0": map[string]any{
+				"handshake":    4,
+				"connIdle":     180,
+				"uplinkOnly":   1,
+				"downlinkOnly": 1,
+				"bufferSize":   4096,
+			},
+		},
+		"system": map[string]any{
+			"statsOutboundUplink":   true,
+			"statsOutboundDownlink": true,
+		},
+	}
+}
+
+func nonEmpty(v, def string) string {
+	if strings.TrimSpace(v) == "" {
+		return def
+	}
+	return v
+}

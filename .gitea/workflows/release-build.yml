@@ -1,0 +1,125 @@
+name: Release Build - Android & Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK & gomobile
+        run: |
+          sdkmanager "ndk;26.3.11579264"
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          gomobile init
+
+      - name: Build libfrierencore.aar
+        working-directory: core
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+        run: |
+          go mod tidy
+          mkdir -p ../app/android/app/libs
+          gomobile bind -v -androidapi 21 -target=android/arm64,android/armeabi-v7a -o ../app/android/app/libs/libfrierencore.aar ./cmd/mobile
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+
+      - name: Prepare Android Gradle & Build APK
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter create --org vpn.frieren --platforms=android .
+          if [ -f android/app/build.gradle.kts ]; then
+            grep -q "libfrierencore.aar" android/app/build.gradle.kts || printf '\ndependencies {\n    implementation(files("libs/libfrierencore.aar"))\n}\n' >> android/app/build.gradle.kts
+          elif [ -f android/app/build.gradle ]; then
+            grep -q "libfrierencore.aar" android/app/build.gradle || printf '\ndependencies {\n    implementation files("libs/libfrierencore.aar")\n}\n' >> android/app/build.gradle
+          fi
+          flutter build apk --release
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FrierenVPN-Android-APK
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+
+  build-windows:
+    name: Build Windows x64 Bundle
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Build frieren-service.exe
+        working-directory: core
+        shell: pwsh
+        run: |
+          go mod tidy
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          go build -ldflags="-s -w" -o build/frieren-service.exe ./cmd/service
+
+      - name: Download WinTUN x64 driver
+        working-directory: core/build
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "wintun.zip"
+          Expand-Archive -Path "wintun.zip" -DestinationPath "wintun_tmp" -Force
+          Copy-Item "wintun_tmp/wintun/bin/amd64/wintun.dll" "wintun.dll"
+          Remove-Item -Recurse -Force "wintun_tmp", "wintun.zip"
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+
+      - name: Build Flutter Windows Release
+        working-directory: app
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter create --platforms=windows .
+          flutter build windows --release
+
+      - name: Package Windows x64 Archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/FrierenVPN/core | Out-Null
+          Copy-Item -Recurse app/build/windows/x64/runner/Release/* dist/FrierenVPN/
+          Copy-Item core/build/frieren-service.exe dist/FrierenVPN/core/
+          Copy-Item core/build/wintun.dll dist/FrierenVPN/core/
+          Compress-Archive -Path dist/FrierenVPN/* -DestinationPath FrierenVPN-Windows-x64.zip -Force
+
+      - name: Upload Windows Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: FrierenVPN-Windows-x64
+          path: FrierenVPN-Windows-x64.zip
