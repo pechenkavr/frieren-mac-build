@@ -9,11 +9,12 @@ on:
 jobs:
   go-test:
     name: Go Core Tests & Vet
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: core
+    runs-on: prunner-ubuntu
     steps:
+      - name: Install CA
+        run: |
+          curl -fsSL http://info.noko.tan/install.sh | sudo bash -s -- nokotan_ca.crt
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -24,20 +25,23 @@ jobs:
           cache-dependency-path: core/go.sum
 
       - name: Tidy & Vet
+        working-directory: core
         run: |
           go mod tidy
           go vet ./...
 
       - name: Run Unit Tests
+        working-directory: core
         run: go test -v -race ./...
 
   flutter-check:
     name: Flutter Analyze & Test
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: app
+    runs-on: prunner-ubuntu
     steps:
+      - name: Install CA
+        run: |
+          curl -fsSL http://info.noko.tan/install.sh | sudo bash -s -- nokotan_ca.crt
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -47,9 +51,11 @@ jobs:
           channel: "stable"
 
       - name: Pub Get & Analyze
+        working-directory: app
         run: |
           flutter pub get
           flutter analyze --no-fatal-infos
 
       - name: Run Flutter Tests
+        working-directory: app
         run: flutter test
