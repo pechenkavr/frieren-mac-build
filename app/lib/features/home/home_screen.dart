@@ -237,11 +237,41 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       isTransitioning: isTransitioning,
     );
 
+    final pingDisplay = settings?.pingDisplay ?? 'ms';
     final isWide = MediaQuery.of(context).size.width >= 860;
     if (!isWide) {
+      final filtered = _filterNodes(nodes);
       return SingleChildScrollView(
-        padding: const EdgeInsets.all(16),
-        child: leftPane,
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (subs.isEmpty) ...[
+              const NoSubscriptionPromoCard(compact: true),
+              const SizedBox(height: 10),
+            ],
+            leftPane,
+            if (subs.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(child: _buildSearchField(sStr)),
+                  ..._buildPingAndFastestButtons(tokens, sStr, nodes),
+                ],
+              ),
+              const SizedBox(height: 10),
+              ..._buildServerGroupCards(
+                tokens: tokens,
+                sStr: sStr,
+                subs: subs,
+                filtered: filtered,
+                activeNodeId: activeNode?.id,
+                pingDisplay: pingDisplay,
+                isConnected: isConnected,
+              ),
+            ],
+          ],
+        ),
       );
     }
 
@@ -264,7 +294,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             subs: subs,
             nodes: nodes,
             activeNodeId: activeNode?.id,
-            pingDisplay: settings?.pingDisplay ?? 'ms',
+            pingDisplay: pingDisplay,
             isConnected: isConnected,
           ),
         ),
@@ -348,51 +378,61 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 const SizedBox(height: 12),
 
                 // Active Node + Session Timer
-                Row(
-                  children: [
-                    CountryFlagIcon(
-                      countryCode: activeNode?.countryCode,
-                      width: 26,
-                      height: 19,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            activeNode == null
-                                ? sStr.serverNotSelected
-                                : formatServerDisplayName(activeNode.name),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13,
-                            ),
-                          ),
-                          Text(
-                            activeNode == null
-                                ? sStr.importSubHint
-                                : '${activeNode.protocol.toUpperCase()} • ${activeNode.address}:${activeNode.port}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11, color: tokens.mutedText),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (isConnected)
-                      Text(
-                        _formatDuration(_elapsed),
-                        style: TextStyle(
-                          fontFamily: 'monospace',
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: tokens.shieldTeal,
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: widget.onOpenSubscriptions,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Row(
+                      children: [
+                        CountryFlagIcon(
+                          countryCode: activeNode?.countryCode,
+                          width: 26,
+                          height: 19,
                         ),
-                      ),
-                  ],
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                activeNode == null
+                                    ? sStr.serverNotSelected
+                                    : formatServerDisplayName(activeNode.name),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              Text(
+                                activeNode == null
+                                    ? sStr.importSubHint
+                                    : '${activeNode.protocol.toUpperCase()} • ${activeNode.address}:${activeNode.port}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11, color: tokens.mutedText),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (isConnected)
+                          Text(
+                            _formatDuration(_elapsed),
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: tokens.shieldTeal,
+                            ),
+                          )
+                        else if (MediaQuery.of(context).size.width < 860)
+                          Icon(Icons.chevron_right_rounded,
+                              size: 18, color: tokens.mutedText),
+                      ],
+                    ),
+                  ),
                 ),
 
                 if (status.state == VpnConnectionState.error &&
@@ -535,6 +575,177 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
   }
 
+  List<ServerNodeModel> _filterNodes(List<ServerNodeModel> nodes) {
+    if (_search.isEmpty) return nodes;
+    return nodes
+        .where((n) =>
+            n.name.toLowerCase().contains(_search) ||
+            n.address.toLowerCase().contains(_search) ||
+            n.protocol.toLowerCase().contains(_search))
+        .toList();
+  }
+
+  Widget _buildSearchField(AppStrings sStr) {
+    return TextField(
+      onChanged: (v) => setState(() => _search = v.trim().toLowerCase()),
+      decoration: InputDecoration(
+        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+        hintText: sStr.searchServer,
+        isDense: true,
+      ),
+    );
+  }
+
+  List<Widget> _buildPingAndFastestButtons(
+    FrierenThemeTokens tokens,
+    AppStrings sStr,
+    List<ServerNodeModel> nodes,
+  ) {
+    final btnStyle = IconButton.styleFrom(
+      foregroundColor: tokens.mutedText,
+      side: BorderSide(color: tokens.cardBorder),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(10),
+      ),
+    );
+    return [
+      const SizedBox(width: 6),
+      IconButton.outlined(
+        tooltip: sStr.pingAll,
+        style: btnStyle,
+        onPressed: (_pinging || nodes.isEmpty) ? null : _pingAll,
+        icon: _pinging
+            ? SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: tokens.manaViolet,
+                ),
+              )
+            : const Icon(Icons.speed_rounded, size: 18),
+      ),
+      const SizedBox(width: 6),
+      IconButton.outlined(
+        tooltip: sStr.selectFastest,
+        style: btnStyle,
+        onPressed: (_pinging || nodes.isEmpty) ? null : _pickFastest,
+        icon: const Icon(Icons.bolt_rounded, size: 18),
+      ),
+    ];
+  }
+
+  List<Widget> _buildServerGroupCards({
+    required FrierenThemeTokens tokens,
+    required AppStrings sStr,
+    required List<SubscriptionModel> subs,
+    required List<ServerNodeModel> filtered,
+    required int? activeNodeId,
+    required String pingDisplay,
+    required bool isConnected,
+  }) {
+    return [
+      for (final sub in subs) ...[
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6, top: 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        sub.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${filtered.where((n) => n.subscriptionId == sub.id).length} ${sStr.serversShort}',
+                      style: TextStyle(fontSize: 11, color: tokens.mutedText),
+                    ),
+                  ],
+                ),
+              ),
+              SubscriptionHeaderActions(
+                sub: sub,
+                tokens: tokens,
+                isRefreshing: _refreshingSubIds.contains(sub.id),
+                isPinging: _pingingSubIds.contains(sub.id),
+                onPing: () => _pingSub(sub),
+                onRefresh: sub.url != null ? () => _refreshSub(sub) : null,
+                onDelete: () =>
+                    ref.read(vpnControllerProvider).deleteSubscription(sub.id),
+                iconSize: 17,
+              ),
+            ],
+          ),
+        ),
+        Card(
+          child: Column(
+            children: [
+              for (final n
+                  in filtered.where((x) => x.subscriptionId == sub.id)) ...[
+                ListTile(
+                  dense: true,
+                  selected: n.id == activeNodeId,
+                  selectedTileColor: tokens.manaViolet.withValues(alpha: 0.08),
+                  leading: CountryFlagIcon(countryCode: n.countryCode),
+                  title: Text(
+                    formatServerDisplayName(n.name),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: n.id == activeNodeId
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                    ),
+                  ),
+                  subtitle: Text(
+                    sub.hideSettings
+                        ? n.protocol.toUpperCase()
+                        : '${n.protocol.toUpperCase()} • ${n.address}:${n.port}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: tokens.mutedText,
+                    ),
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (n.lastPingMs != null)
+                        _PingPill(ms: n.lastPingMs!, display: pingDisplay),
+                      if (n.id == activeNodeId) ...[
+                        const SizedBox(width: 8),
+                        Icon(
+                          Icons.check_circle_rounded,
+                          size: 17,
+                          color:
+                              isConnected ? tokens.shieldTeal : tokens.manaViolet,
+                        ),
+                      ],
+                    ],
+                  ),
+                  onTap: () => _selectAndMaybeSwitch(n, isConnected),
+                ),
+                Divider(height: 1, color: tokens.cardBorder),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
+    ];
+  }
+
   Widget _buildServerPane(
     BuildContext context, {
     required FrierenThemeTokens tokens,
@@ -545,14 +756,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     required String pingDisplay,
     required bool isConnected,
   }) {
-    final filtered = _search.isEmpty
-        ? nodes
-        : nodes
-            .where((n) =>
-                n.name.toLowerCase().contains(_search) ||
-                n.address.toLowerCase().contains(_search) ||
-                n.protocol.toLowerCase().contains(_search))
-            .toList();
+    final filtered = _filterNodes(nodes);
 
     return Column(
       children: [
@@ -564,16 +768,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           ),
           child: Row(
             children: [
-              Expanded(
-                child: TextField(
-                  onChanged: (v) => setState(() => _search = v.trim().toLowerCase()),
-                  decoration: InputDecoration(
-                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                    hintText: sStr.searchServer,
-                    isDense: true,
-                  ),
-                ),
-              ),
+              Expanded(child: _buildSearchField(sStr)),
               const SizedBox(width: 8),
               OutlinedButton.icon(
                 onPressed: _busy ? null : _pasteAndImport,
@@ -586,41 +781,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 icon: const Icon(Icons.add_rounded, size: 16),
                 label: Text(sStr.add),
               ),
-              const SizedBox(width: 6),
-              IconButton.outlined(
-                tooltip: sStr.pingAll,
-                style: IconButton.styleFrom(
-                  foregroundColor: tokens.mutedText,
-                  side: BorderSide(color: tokens.cardBorder),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-                onPressed: (_pinging || nodes.isEmpty) ? null : _pingAll,
-                icon: _pinging
-                    ? SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: tokens.manaViolet,
-                        ),
-                      )
-                    : const Icon(Icons.speed_rounded, size: 18),
-              ),
-              const SizedBox(width: 6),
-              IconButton.outlined(
-                tooltip: sStr.selectFastest,
-                style: IconButton.styleFrom(
-                  foregroundColor: tokens.mutedText,
-                  side: BorderSide(color: tokens.cardBorder),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-                onPressed: (_pinging || nodes.isEmpty) ? null : _pickFastest,
-                icon: const Icon(Icons.bolt_rounded, size: 18),
-              ),
+              ..._buildPingAndFastestButtons(tokens, sStr, nodes),
             ],
           ),
         ),
@@ -664,100 +825,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 )
               : ListView(
                   padding: const EdgeInsets.all(14),
-                  children: [
-                    for (final sub in subs) ...[
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 6, top: 4),
-                        child: Row(
-                          children: [
-                            Text(
-                              sub.title,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '${filtered.where((n) => n.subscriptionId == sub.id).length} ${sStr.serversShort}',
-                              style: TextStyle(fontSize: 11, color: tokens.mutedText),
-                            ),
-                            const Spacer(),
-                            SubscriptionHeaderActions(
-                              sub: sub,
-                              tokens: tokens,
-                              isRefreshing: _refreshingSubIds.contains(sub.id),
-                              isPinging: _pingingSubIds.contains(sub.id),
-                              onPing: () => _pingSub(sub),
-                              onRefresh: sub.url != null ? () => _refreshSub(sub) : null,
-                              onDelete: () => ref
-                                  .read(vpnControllerProvider)
-                                  .deleteSubscription(sub.id),
-                              iconSize: 17,
-                            ),
-                          ],
-                        ),
-                      ),
-                      Card(
-                        child: Column(
-                          children: [
-                            for (final n in filtered
-                                .where((x) => x.subscriptionId == sub.id)) ...[
-                              ListTile(
-                                dense: true,
-                                selected: n.id == activeNodeId,
-                                selectedTileColor:
-                                    tokens.manaViolet.withValues(alpha: 0.08),
-                                leading: CountryFlagIcon(countryCode: n.countryCode),
-                                title: Text(
-                                  formatServerDisplayName(n.name),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: n.id == activeNodeId
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  sub.hideSettings
-                                      ? n.protocol.toUpperCase()
-                                      : '${n.protocol.toUpperCase()} • ${n.address}:${n.port}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: tokens.mutedText,
-                                  ),
-                                ),
-                                trailing: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (n.lastPingMs != null)
-                                      _PingPill(ms: n.lastPingMs!, display: pingDisplay),
-                                    if (n.id == activeNodeId) ...[
-                                      const SizedBox(width: 8),
-                                      Icon(
-                                        Icons.check_circle_rounded,
-                                        size: 17,
-                                        color: isConnected
-                                            ? tokens.shieldTeal
-                                            : tokens.manaViolet,
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                                onTap: () => _selectAndMaybeSwitch(n, isConnected),
-                              ),
-                              Divider(height: 1, color: tokens.cardBorder),
-                            ],
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                  ],
+                  children: _buildServerGroupCards(
+                    tokens: tokens,
+                    sStr: sStr,
+                    subs: subs,
+                    filtered: filtered,
+                    activeNodeId: activeNodeId,
+                    pingDisplay: pingDisplay,
+                    isConnected: isConnected,
+                  ),
                 ),
         ),
       ],

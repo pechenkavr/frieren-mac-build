@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="frieren_mana_violet">#7B93FF</color>
+    <color name="frieren_shield_teal">#4ADE9A</color>
+    <color name="frieren_staff_gold">#F5B763</color>
+    <color name="frieren_mimic_crimson">#F16B79</color>
+    <color name="frieren_notif_card_bg">#1B202B</color>
+    <color name="frieren_notif_card_border">#2B3244</color>
+    <color name="frieren_notif_chip_bg">#222838</color>
+    <color name="frieren_notif_text_primary">#EAECEF</color>
+    <color name="frieren_notif_text_muted">#9AA3B5</color>
+</resources>

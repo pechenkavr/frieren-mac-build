@@ -175,86 +175,153 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
         // Top action bar
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          child: Column(
-            children: [
-              Row(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isCompact = constraints.maxWidth < 520;
+              final showQr = Platform.isAndroid || Platform.isIOS;
+              return Column(
                 children: [
-                  Expanded(
-                    child: TextField(
-                      onChanged: (v) => setState(() => _search = v.trim().toLowerCase()),
-                      decoration: InputDecoration(
-                        prefixIcon: const Icon(Icons.search_rounded),
-                        hintText: sStr.searchSubOrCountry,
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.outlined(
-                    tooltip: sStr.pingAll,
-                    style: IconButton.styleFrom(
-                      foregroundColor: tokens.mutedText,
-                      side: BorderSide(color: tokens.cardBorder),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    onPressed: _loading ? null : _pingAll,
-                    icon: const Icon(Icons.speed_rounded, size: 18),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton.outlined(
-                    tooltip: sStr.autoSelectBest,
-                    style: IconButton.styleFrom(
-                      foregroundColor: tokens.mutedText,
-                      side: BorderSide(color: tokens.cardBorder),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    onPressed: _loading ? null : _pickFastest,
-                    icon: const Icon(Icons.bolt_rounded, size: 18),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    FilledButton.icon(
-                      onPressed: _loading ? null : _showAddDialog,
-                      icon: const Icon(Icons.add_rounded, size: 18),
-                      label: Text(sStr.urlOrUri),
-                    ),
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      onPressed: _loading ? null : _pasteFromClipboard,
-                      icon: const Icon(Icons.content_paste_rounded, size: 18),
-                      label: Text(sStr.fromClipboard),
-                    ),
-                    const SizedBox(width: 8),
-                    if (Platform.isAndroid || Platform.isIOS) ...[
-                      OutlinedButton.icon(
-                        onPressed: _loading ? null : _scanQr,
-                        icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
-                        label: Text(sStr.qrCode),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          onChanged: (v) =>
+                              setState(() => _search = v.trim().toLowerCase()),
+                          decoration: InputDecoration(
+                            prefixIcon: const Icon(Icons.search_rounded),
+                            hintText: isCompact
+                                ? sStr.searchServer
+                                : sStr.searchSubOrCountry,
+                            isDense: true,
+                          ),
+                        ),
                       ),
                       const SizedBox(width: 8),
+                      IconButton.outlined(
+                        tooltip: sStr.pingAll,
+                        style: IconButton.styleFrom(
+                          foregroundColor: tokens.mutedText,
+                          side: BorderSide(color: tokens.cardBorder),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        onPressed: _loading ? null : _pingAll,
+                        icon: const Icon(Icons.speed_rounded, size: 18),
+                      ),
+                      const SizedBox(width: 6),
+                      IconButton.outlined(
+                        tooltip: sStr.autoSelectBest,
+                        style: IconButton.styleFrom(
+                          foregroundColor: tokens.mutedText,
+                          side: BorderSide(color: tokens.cardBorder),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        onPressed: _loading ? null : _pickFastest,
+                        icon: const Icon(Icons.bolt_rounded, size: 18),
+                      ),
                     ],
-                    OutlinedButton.icon(
-                      onPressed: _loading ? null : _importFromFile,
-                      icon: const Icon(Icons.folder_open_rounded, size: 18),
-                      label: Text(sStr.fileWord),
+                  ),
+                  const SizedBox(height: 8),
+                  if (isCompact) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: _loading ? null : _showAddDialog,
+                            icon: const Icon(Icons.add_rounded, size: 17),
+                            label: Text(
+                              sStr.urlOrUri,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _loading ? null : _pasteFromClipboard,
+                            icon: const Icon(Icons.content_paste_rounded, size: 17),
+                            label: Text(
+                              sStr.fromClipboard,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        if (showQr) ...[
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _loading ? null : _scanQr,
+                              icon: const Icon(Icons.qr_code_scanner_rounded,
+                                  size: 17),
+                              label: Text(
+                                sStr.qrCode,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: _loading ? null : _importFromFile,
+                            icon: const Icon(Icons.folder_open_rounded, size: 17),
+                            label: Text(
+                              sStr.fileWord,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else
+                    Row(
+                      children: [
+                        FilledButton.icon(
+                          onPressed: _loading ? null : _showAddDialog,
+                          icon: const Icon(Icons.add_rounded, size: 18),
+                          label: Text(sStr.urlOrUri),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          onPressed: _loading ? null : _pasteFromClipboard,
+                          icon: const Icon(Icons.content_paste_rounded, size: 18),
+                          label: Text(sStr.fromClipboard),
+                        ),
+                        const SizedBox(width: 8),
+                        if (showQr) ...[
+                          OutlinedButton.icon(
+                            onPressed: _loading ? null : _scanQr,
+                            icon: const Icon(Icons.qr_code_scanner_rounded,
+                                size: 18),
+                            label: Text(sStr.qrCode),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        OutlinedButton.icon(
+                          onPressed: _loading ? null : _importFromFile,
+                          icon: const Icon(Icons.folder_open_rounded, size: 18),
+                          label: Text(sStr.fileWord),
+                        ),
+                      ],
+                    ),
+                  if (_loading) ...[
+                    const SizedBox(height: 8),
+                    const LinearProgressIndicator(minHeight: 2),
                   ],
-                ),
-              ),
-              if (_loading) ...[
-                const SizedBox(height: 8),
-                const LinearProgressIndicator(minHeight: 2),
-              ],
-            ],
+                ],
+              );
+            },
           ),
         ),
 
@@ -281,15 +348,24 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                           const SizedBox(height: 12),
                           Text(
                             sStr.noSubsYet,
+                            textAlign: TextAlign.center,
                             style: const TextStyle(
-                              fontSize: 18,
+                              fontSize: 17,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
                           const SizedBox(height: 6),
-                          Text(
-                            sStr.noSubsYetHint,
-                            textAlign: TextAlign.center,
+                          ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 320),
+                            child: Text(
+                              sStr.noSubsYetHint,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                height: 1.35,
+                                color: tokens.mutedText,
+                              ),
+                            ),
                           ),
                         ],
                       ),
@@ -394,6 +470,18 @@ class _SubscriptionCard extends StatelessWidget {
         ? (sub.trafficUsed / sub.trafficTotal).clamp(0.0, 1.0)
         : null;
 
+    final actionsWidget = SubscriptionHeaderActions(
+      sub: sub,
+      tokens: tokens,
+      isPinging: isPinging,
+      isRefreshing: isRefreshing,
+      onPing: onPing,
+      onRefresh: onRefresh,
+      onDelete: onDelete,
+      iconSize: 18,
+    );
+    final isCompact = MediaQuery.of(context).size.width < 560;
+
     return Card(
       child: ExpansionTile(
         initiallyExpanded: true,
@@ -455,18 +543,13 @@ class _SubscriptionCard extends StatelessWidget {
                 ),
               ),
             ],
+            if (isCompact) ...[
+              const SizedBox(height: 8),
+              actionsWidget,
+            ],
           ],
         ),
-        trailing: SubscriptionHeaderActions(
-          sub: sub,
-          tokens: tokens,
-          isPinging: isPinging,
-          isRefreshing: isRefreshing,
-          onPing: onPing,
-          onRefresh: onRefresh,
-          onDelete: onDelete,
-          iconSize: 18,
-        ),
+        trailing: isCompact ? null : actionsWidget,
         children: [
           if (sub.announceText != null && sub.announceText!.isNotEmpty)
             Container(

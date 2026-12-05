@@ -27,7 +27,7 @@ frieren_app/
 │   └── release-build.yml             # Релизный workflow
 ├── assets/geo/                       # Папка под локальные geoip.dat / geosite.dat (качаются в runtime в AppSupport/geo)
 ├── scripts/
-│   ├── build_core.ps1                # Сборка Windows frieren-service.exe и Android libfrierencore.aar (-Windows / -Android / -All)
+│   ├── build_core.ps1                # Сборка Windows frieren-service.exe и Android libfrierencore.aar (-Windows / -Android / -All / -IncludeEmulator, 16KB page-aligned)
 │   └── update_xray.ps1               # Обновление github.com/xtls/xray-core, тесты Go и пересборка бинарников (-WithGeo / -All)
 ├── installer/windows/
 │   └── frieren_vpn.iss               # InnoSetup скрипт установщика Windows
@@ -52,9 +52,9 @@ frieren_app/
     │   ├── icons/                    # app_icon.ico, app_icon.jpg
     │   └── sprites/                  # frieren_idle.png, frieren_sleep.png, frieren_connected_staff.png,
     │                                 # frieren_connected_throne.png, frieren_mimic_error.png, frieren_chibi_smol.jpg
-    ├── android/app/src/main/         # Kotlin-обвязка (AndroidManifest, MainActivity, FrierenVpnService, FrierenTileService)
+    ├── android/app/src/main/         # Kotlin (MainActivity, FrierenVpnService, FrierenTileService) + XML-шторка/ресурсы
     ├── windows/                      # C++/Win32 runner
-    ├── test/frieren_theme_test.dart  # Widget & unit тесты (темы, AppStrings, Hero, Settings, Banner, Promo)
+    ├── test/frieren_theme_test.dart  # 7 widget & unit тестов (темы, AppStrings, Hero, Settings, Banner, Promo, CountryFlag)
     └── lib/
         ├── main.dart                 # Точка входа, окно/трей Windows, навигация (_MainShell), TickerMode + lifecycle
         ├── app/
@@ -70,14 +70,14 @@ frieren_app/
         │   └── dto/models.dart       # Dart DTO (VpnStatusDto, TrafficStatsDto, LogEntryDto, SubscriptionModel и др.)
         ├── data/db/app_database.dart # SQLite-база (sqflite / sqflite_common_ffi, версия схемы 2)
         └── features/
-            ├── home/                 # Главный экран, кнопка Connect/Disconnect, _SpeedMetricsStrip, список нод
+            ├── home/                 # Главный экран, кнопка Connect/Disconnect, _SpeedMetricsStrip, список серверов (и на моб. главном экране)
             ├── home/widgets/frieren_mascot_card.dart # Статус-бейдж маскота FrierenMascotHero
             ├── subscriptions/        # Управление подписками, импорт, пинг, SubscriptionHeaderActions
             ├── routing/              # Профили маршрутизации, правила доменов/IP, DNS, Geo-обновление, Per-App Proxy
             ├── settings/             # Настройки интерфейса, туннеля, пинга, HWID, системного прокси
             ├── diagnostics/          # stats_screen.dart (статистика) и logs_screen.dart (логи по категориям)
             ├── import/               # qr_scanner_screen.dart (мобильный сканер QR)
-            └── promo/                # NoSubscriptionPromoCard (ссылка на @FrierenVPN_Support_bot и сайт) и FrierenPromoBanner
+            └── promo/                # NoSubscriptionPromoCard (ссылка на @FrierenVPN_bot и заготовка под сайт) и FrierenPromoBanner
 ```
 
 ---
@@ -87,7 +87,7 @@ frieren_app/
 ### 3.1. Единый контракт `VpnBackend` (`app/lib/core_bridge/vpn_backend.dart`)
 Все платформы работают через общий абстрактный интерфейс:
 - Жизненный цикл: `init()`, `start(startRequest)`, `stop()`, `restart(startRequest)`, `getStatus()`, `dispose()`.
-- Потоки событий: `watchState()`, `watchStats()`, `watchLogs()`, `recentLogs()`.
+- Потоки событий: `watchState()`, `watchStats()`, `watchLogs()`, `watchDownloadProgress()`, `recentLogs()`.
 - Утилиты ядра: `parseInput()`, `fetchSubscription()`, `pingBatch()`, `updateGeoFiles()`.
 - Конфликты и Per-App: `detectConflicts()`, `resolveConflicts()`, `getInstalledApps()`.
 
@@ -105,13 +105,16 @@ frieren_app/
 ### 3.3. Android (`AndroidVpnBackend` ↔ Kotlin ↔ `gomobile`)
 - **Flutter ↔ Kotlin (`MainActivity.kt`):**
   - `MethodChannel("vpn.frieren.app/methods")`: `initCore`, `startVpn`, `stopVpn`, `getStatus`, `recentLogs`, `parseInput`, `fetchSubscription`, `pingBatch`, `updateGeoFiles`, `getInstalledApps`.
-  - `EventChannel`: `vpn.frieren.app/state`, `vpn.frieren.app/stats`, `vpn.frieren.app/logs`.
+  - `EventChannel`: `vpn.frieren.app/state`, `vpn.frieren.app/stats`, `vpn.frieren.app/logs`, `vpn.frieren.app/progress` (`ProgressCallback` регистрируется в `initCore` через `Mobile.setProgressCallback(...)`, чтобы прогресс загрузки подписок и Geo-баз отображался до запуска VPN-туннеля).
 - **Kotlin VPN-сервис (`FrierenVpnService.kt`):**
-  - Создаёт TUN-интерфейс через `VpnService.Builder` (MTU `1500`, `172.19.0.1/30`, DNS `1.1.1.1`), применяет Per-App Proxy (`allow` / `bypass`, по умолчанию исключает собственный `packageName`), передаёт `tun.fd` в `Mobile.startVPN(...)`.
-  - Реализует `mobile.CoreCallback` (`onState`, `onStats`, `onLog`, `protectSocket(fd)`).
-  - Также имеется плитка быстрых настроек `FrierenTileService.kt`.
+  - Создаёт TUN-интерфейс через `VpnService.Builder` (MTU `1500`, `172.19.0.1/30`, DNS `1.1.1.1`, поддержка IPv6 при `ipv6_mode == "enable"`), применяет Per-App Proxy (`allow` / `bypass`, по умолчанию исключает собственный `packageName`), передаёт `tun.fd` в `Mobile.startVPN(...)`.
+  - Реализует `mobile.CoreCallback` (`onState`, `onStats`, `onLog`, `onProgress`, `protectSocket(fd)`).
+  - Стилизованная шторка уведомлений (`notification_frieren_compact.xml` / `notification_frieren_expanded.xml`, `DecoratedCustomViewStyle`): один аватар Фрирен, компактная строка скорости и трафика (`↓ ... • ↑ ... • Всего: ...`), полноширинный ряд из 3 кнопок (**`⇄ Сервер`** / `ACTION_NEXT_SERVER`, **`Отключить`** / `ACTION_STOP`, **`Открыть`**).
+  - Переключение сервера прямо из шторки циклически перебирает переданный список `switch_nodes`, перезапускает туннель через `tunnelExecutor` и синхронизирует `active_node_id` с `VpnController`.
+  - Плитка быстрых настроек `FrierenTileService.kt` с совместимостью `PendingIntent` под Android 14–17 (API 34+).
 - **Go Mobile (`core/cmd/mobile/mobile.go`):**
-  - Оборачивает `engine.Engine` и регистрирует `internet.RegisterDialerController` в `xray-core` для вызова `cb.ProtectSocket(int(fd))` на каждом исходящем сокете (защита от петли маршрутизации через TUN).
+  - Оборачивает `engine.Engine`, регистрирует `ProgressCallback` для UI и `internet.RegisterDialerController` в `xray-core` для вызова `cb.ProtectSocket(int(fd))` на каждом исходящем сокете (защита от петли маршрутизации через TUN).
+  - Собирается скриптом `scripts/build_core.ps1 -Android` (опционально с `-IncludeEmulator` для `amd64`) с флагом `CGO_LDFLAGS="-Wl,-z,max-page-size=16384"` (поддержка 16KB page size на Android 15–17).
 
 ---
 
@@ -144,29 +147,22 @@ frieren_app/
    - Все экраны (`Home`, `Subscriptions`, `Routing`, `Settings`, `Statistics`, `Logs`) полностью переведены на RU/EN через `AppStrings` (`app/lib/app/l10n/app_strings.dart`).
    - Выпадающие меню (`DropdownButton`), переключатели `Switch`, элементы `ListTile` и карточки подписок приведены к единому скруглённому стилю `FrierenTheme`.
    - При запуске на Windows автоматически проверяются конфликтующие VPN-подключения, есть системный трей с быстрым выбором сервера и верхний `TopProcessBanner` для долгих операций.
-   - На пустых экранах без подписок показан блок `NoSubscriptionPromoCard` со ссылкой на `@FrierenVPN_Support_bot` и заготовкой под сайт.
+   - На пустых экранах без подписок (и в компактной шапке на мобильной главной странице) показан блок `NoSubscriptionPromoCard` со ссылкой на `@FrierenVPN_bot` и кнопкой под будущий сайт (`websiteUrl`). Когда подписка добавлена, список серверов на телефоне отображается сразу под панелью управления без перехода на другую вкладку.
 
 ---
 
-## 6. Текущий статус и план по Android (на следующую сессию)
+## 6. Текущий статус платформ (Windows и Android)
 
-На данный момент **Windows-версия** полностью рабочая (Go-ядро компилируется и проходит тесты, Flutter UI проходит `flutter analyze` без ошибок и все 6 unit/widget тестов).
-
-**Что осталось сделать для запуска и полировки Android:**
-1. **Инициализировать Gradle-проект в `app/android/`:**
-   - Сейчас в `app/android/` лежат только `local.properties` и `app/src/main/` (`AndroidManifest.xml`, `MainActivity.kt`, `FrierenVpnService.kt`, `FrierenTileService.kt`, ресурсы). Gradle-скрипты (`build.gradle.kts`, `settings.gradle.kts`, `gradle/`) ещё не сгенерированы.
-   - Сделать: сохранить/не затереть `app/android/app/src/main/`, сгенерировать недостающую структуру через `flutter create --platforms=android .` (или аккуратно перенести файлы во временную папку и вернуть обратно).
-2. **Собрать нативное Go-ядро под Android (`libfrierencore.aar`):**
-   - Убедиться, что установлены Android SDK, NDK и `gomobile` (`gomobile init`).
-   - Запустить `.\scripts\build_core.ps1 -Android` — скрипт положит `libfrierencore.aar` (`arm64` + `armeabi-v7a`) в `app/android/app/libs/`.
-   - Подключить `implementation(files("libs/libfrierencore.aar"))` в `app/android/app/build.gradle(.kts)`.
-3. **Проверить Android-специфику в Kotlin/Manifest:**
-   - Проверить `minSdk`, `targetSdk`, `compileSdk`, `namespace "vpn.frieren.app"`.
-   - Проверить разрешения в `AndroidManifest.xml` (`INTERNET`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` для Android 14+, `POST_NOTIFICATIONS` для Android 13+, `QUERY_ALL_PACKAGES` для Per-App Proxy, `BIND_VPN_SERVICE`).
-   - Проверить жизненный цикл `FrierenVpnService`: корректный `startForeground` с типом `specialUse`, передача `protectSocket`, остановка из шторки и через `FrierenTileService`, отображение статистики и логов в UI.
-   - Убедиться, что базовые `geoip.dat` / `geosite.dat` корректно копируются или скачиваются при первом старте на Android, и что пинг / маршрутизация / фрагментация работают внутри Android TUN.
-4. **Сборка и тестирование APK:**
-   - Собрать `flutter build apk --debug` / `--release` и протестировать на устройстве/эмуляторе.
+Обе платформы (**Windows** и **Android**, включая Android 14–17 / 16KB page alignment) собраны и работают:
+1. **Gradle-проект и ресурсы Android (`app/android/`):**
+   - Настроены `settings.gradle.kts`, `build.gradle.kts`, `app/build.gradle.kts` (автовыбор NDK, `useLegacyPackaging = false`, Java/Kotlin 17, `implementation(files("libs/libfrierencore.aar"))`), `AndroidManifest.xml` (`INTERNET`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`, `QUERY_ALL_PACKAGES`, `BIND_VPN_SERVICE`).
+   - Стилизованная Android-шторка уведомлений (`notification_frieren_compact.xml`, `notification_frieren_expanded.xml`, цвета day/night, кнопки смены сервера/отключения/открытия) и `FrierenTileService`.
+2. **Адаптивный UI и мобильные исправления:**
+   - Вкладки `Subscriptions` (панель импорта с горизонтальной прокруткой/стрелками), `Logs` (переключение категорий без переносов), `Settings` (ровное выравнивание URL-схем), экран `Home` (компактная промо-шапка и список серверов под карточкой управления на телефоне), векторные флаги стран (`CountryFlagIcon`).
+3. **Нативное ядро и проверки:**
+   - `go vet ./...` и `go test ./...` в `core/` проходят без ошибок.
+   - `libfrierencore.aar` собирается через `.\scripts\build_core.ps1 -Android -IncludeEmulator` (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
+   - `flutter analyze --no-fatal-infos` и все 7 тестов `flutter test -r expanded` пройдены; debug APK (`flutter build apk --debug`) проверен на эмуляторе `emulator-5554`.
 
 ---
 
@@ -180,7 +176,7 @@ go build -ldflags="-s -w" -o build/frieren-service.exe ./cmd/service
 
 # 2. Сборка Go-ядра скриптом (из frieren_app)
 .\scripts\build_core.ps1 -Windows
-.\scripts\build_core.ps1 -Android   # после настройки Android NDK + gomobile
+.\scripts\build_core.ps1 -Android -IncludeEmulator
 
 # 3. Проверка и тесты Flutter (из frieren_app/app)
 flutter pub get
@@ -190,4 +186,8 @@ flutter test -r expanded
 # 4. Локальный запуск на Windows (служба в окне от администратора + UI)
 .\core\build\frieren-service.exe -console
 flutter run -d windows
+
+# 5. Сборка и установка на Android / эмулятор
+flutter build apk --debug
+flutter build apk --release
 ```

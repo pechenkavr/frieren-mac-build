@@ -4,25 +4,49 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.service.quicksettings.TileService
+import android.view.View
+import android.widget.RemoteViews
 import io.flutter.plugin.common.EventChannel
 import mobile.CoreCallback
 import mobile.Mobile
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
 
 class FrierenVpnService : VpnService(), CoreCallback {
     companion object {
         const val ACTION_START = "vpn.frieren.app.START"
         const val ACTION_STOP = "vpn.frieren.app.STOP"
+        const val ACTION_NEXT_SERVER = "vpn.frieren.app.NEXT_SERVER"
         const val EXTRA_REQUEST_JSON = "request_json"
+        const val PREFS_NAME = "frieren_vpn_prefs"
+        const val KEY_LAST_SERVER = "last_server_name"
+        const val KEY_LAST_LOCALE = "last_locale"
+        private const val KEY_LAST_REQUEST_JSON = "last_request_json"
+        private const val KEY_SWITCH_NODES_JSON = "switch_nodes_json"
+        private const val KEY_CURRENT_NODE_ID = "current_node_id"
         private const val CHANNEL_ID = "frieren_vpn_channel"
         private const val NOTIF_ID = 101
+        private const val STATS_THROTTLE_MS = 1500L
 
         @Volatile
         var stateSink: EventChannel.EventSink? = null
@@ -35,20 +59,66 @@ class FrierenVpnService : VpnService(), CoreCallback {
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val tunnelExecutor = Executors.newSingleThreadExecutor()
     private var tunInterface: ParcelFileDescriptor? = null
+
+    @Volatile
+    private var currentState: String = "disconnected"
+    @Volatile
+    private var currentServerName: String = "FrierenVPN"
+    @Volatile
+    private var currentNodeId: Long = -1L
+    @Volatile
+    private var hasMultipleServers: Boolean = false
+    @Volatile
+    private var currentModeLabel: String = "TUN"
+    @Volatile
+    private var isEn: Boolean = false
+    @Volatile
+    private var connectedElapsedBase: Long = 0L
+    @Volatile
+    private var lastRxBps: Long = 0L
+    @Volatile
+    private var lastTxBps: Long = 0L
+    @Volatile
+    private var lastRxTotal: Long = 0L
+    @Volatile
+    private var lastTxTotal: Long = 0L
+    @Volatile
+    private var lastNotifUpdateMs: Long = 0L
+
+    private var cachedAvatarColor: Int = 0
+    private var cachedAvatarBitmap: Bitmap? = null
 
     override fun onCreate() {
         super.onCreate()
         Mobile.setCallback(this)
         ensureChannel()
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        currentServerName = prefs.getString(KEY_LAST_SERVER, "FrierenVPN") ?: "FrierenVPN"
+        currentNodeId = prefs.getLong(KEY_CURRENT_NODE_ID, -1L)
+        isEn = prefs.getString(KEY_LAST_LOCALE, "ru") == "en"
+        val nodesRaw = prefs.getString(KEY_SWITCH_NODES_JSON, null)
+        hasMultipleServers = runCatching {
+            nodesRaw != null && JSONArray(nodesRaw).length() > 1
+        }.getOrDefault(false)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> stopTunnel()
+            ACTION_NEXT_SERVER -> switchToNextServer()
             ACTION_START -> {
                 val raw = intent.getStringExtra(EXTRA_REQUEST_JSON) ?: return START_NOT_STICKY
-                val notif = buildNotification("Подключение маны...")
+                val cleanedRaw = parseDisplayMeta(raw)
+                currentState = "connecting"
+                connectedElapsedBase = SystemClock.elapsedRealtime()
+                lastRxBps = 0L
+                lastTxBps = 0L
+                lastRxTotal = 0L
+                lastTxTotal = 0L
+
+                val notif = buildNotification()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     startForeground(
                         NOTIF_ID,
@@ -58,10 +128,90 @@ class FrierenVpnService : VpnService(), CoreCallback {
                 } else {
                     startForeground(NOTIF_ID, notif)
                 }
-                Thread { startTunnel(raw) }.start()
+                tunnelExecutor.execute { startTunnel(cleanedRaw) }
             }
         }
         return START_STICKY
+    }
+
+    private fun parseDisplayMeta(requestJson: String): String {
+        return runCatching {
+            val req = JSONObject(requestJson)
+            val srv = req.optString("server_name", "").trim()
+            if (srv.isNotEmpty()) currentServerName = srv
+            val nodeId = req.optLong("node_id", -1L)
+            if (nodeId > 0L) currentNodeId = nodeId
+            val loc = req.optString("locale", "").trim()
+            if (loc.isNotEmpty()) isEn = (loc == "en")
+            val mode = req.optString("tunnel_mode", "tun")
+            currentModeLabel = if (mode == "system_proxy") "Proxy" else "TUN"
+
+            val editor = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString(KEY_LAST_SERVER, currentServerName)
+                .putLong(KEY_CURRENT_NODE_ID, currentNodeId)
+                .putString(KEY_LAST_LOCALE, if (isEn) "en" else "ru")
+
+            val switchNodes = req.optJSONArray("switch_nodes")
+            if (switchNodes != null) {
+                hasMultipleServers = switchNodes.length() > 1
+                editor.putString(KEY_SWITCH_NODES_JSON, switchNodes.toString())
+                req.remove("switch_nodes")
+            }
+
+            val cleaned = req.toString()
+            editor.putString(KEY_LAST_REQUEST_JSON, cleaned)
+            editor.apply()
+            cleaned
+        }.getOrDefault(requestJson)
+    }
+
+    private fun switchToNextServer() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val nodesRaw = prefs.getString(KEY_SWITCH_NODES_JSON, null) ?: return
+        val lastReqRaw = prefs.getString(KEY_LAST_REQUEST_JSON, null) ?: return
+
+        val nextReqJson = runCatching {
+            val nodes = JSONArray(nodesRaw)
+            if (nodes.length() < 2) return
+            var currentIndex = -1
+            for (i in 0 until nodes.length()) {
+                if (nodes.optJSONObject(i)?.optLong("id", -1L) == currentNodeId) {
+                    currentIndex = i
+                    break
+                }
+            }
+            val nextIdx = (currentIndex + 1) % nodes.length()
+            val nextNode = nodes.optJSONObject(nextIdx) ?: return
+            val nextId = nextNode.optLong("id", -1L)
+            val nextName = nextNode.optString("name", "").trim()
+            val nextOutbound = nextNode.optJSONObject("outbound_json") ?: return
+            if (nextId <= 0L) return
+
+            val req = JSONObject(lastReqRaw)
+            req.put("node_id", nextId)
+            if (nextName.isNotEmpty()) {
+                req.put("server_name", nextName)
+                currentServerName = nextName
+            }
+            req.put("outbound_json", nextOutbound)
+            currentNodeId = nextId
+
+            val updated = req.toString()
+            prefs.edit()
+                .putString(KEY_LAST_REQUEST_JSON, updated)
+                .putLong(KEY_CURRENT_NODE_ID, currentNodeId)
+                .putString(KEY_LAST_SERVER, currentServerName)
+                .apply()
+            updated
+        }.getOrNull() ?: return
+
+        currentState = "connecting"
+        connectedElapsedBase = SystemClock.elapsedRealtime()
+        lastRxBps = 0L
+        lastTxBps = 0L
+        refreshNotification(force = true)
+        requestTileRefresh()
+        tunnelExecutor.execute { startTunnel(nextReqJson) }
     }
 
     private fun startTunnel(requestJson: String) {
@@ -69,7 +219,6 @@ class FrierenVpnService : VpnService(), CoreCallback {
         val perApp = req.optJSONObject("per_app")
         val mode = perApp?.optString("mode", "off") ?: "off"
         val appIds = perApp?.optJSONArray("identifiers")
-
         val ipv6Mode = req.optJSONObject("advanced")?.optString("ipv6_mode", "prefer_v4") ?: "prefer_v4"
 
         val builder = Builder()
@@ -102,8 +251,11 @@ class FrierenVpnService : VpnService(), CoreCallback {
         tunInterface = builder.establish()
         val fd = tunInterface?.fd ?: -1
         if (fd < 0) {
-            onState("""{"state":"error","error_code":"TUN_FAIL","error_message":"Не удалось создать TUN-интерфейс"}""")
+            val errMsg = if (isEn) "Failed to establish TUN interface" else "Не удалось создать TUN-интерфейс"
+            currentState = "error"
+            onState("""{"state":"error","error_code":"TUN_FAIL","error_message":"$errMsg"}""")
             stopForeground(STOP_FOREGROUND_REMOVE)
+            requestTileRefresh()
             stopSelf()
             return
         }
@@ -113,14 +265,19 @@ class FrierenVpnService : VpnService(), CoreCallback {
         req.put("tun", tunObj)
 
         Mobile.startVPN(req.toString())
-        updateNotification("Защита активна")
+        currentState = "connected"
+        connectedElapsedBase = SystemClock.elapsedRealtime()
+        refreshNotification(force = true)
+        requestTileRefresh()
     }
 
     private fun stopTunnel() {
+        currentState = "disconnected"
         Mobile.stopVPN()
         runCatching { tunInterface?.close() }
         tunInterface = null
         stopForeground(STOP_FOREGROUND_REMOVE)
+        requestTileRefresh()
         stopSelf()
     }
 
@@ -135,10 +292,35 @@ class FrierenVpnService : VpnService(), CoreCallback {
     }
 
     override fun onState(statusJSON: String) {
+        runCatching {
+            val st = JSONObject(statusJSON).optString("state", "")
+            if (st.isNotEmpty() && st != currentState) {
+                currentState = st
+                if (st == "connected") {
+                    connectedElapsedBase = SystemClock.elapsedRealtime()
+                }
+                mainHandler.post {
+                    if (st == "connected" || st == "connecting" || st == "error") {
+                        refreshNotification(force = true)
+                    }
+                    requestTileRefresh()
+                }
+            }
+        }
         mainHandler.post { stateSink?.success(statusJSON) }
     }
 
     override fun onStats(statsJSON: String) {
+        runCatching {
+            val js = JSONObject(statsJSON)
+            lastRxBps = js.optLong("rx_bps", 0L)
+            lastTxBps = js.optLong("tx_bps", 0L)
+            lastRxTotal = js.optLong("rx_total", 0L)
+            lastTxTotal = js.optLong("tx_total", 0L)
+            if (currentState == "connected") {
+                mainHandler.post { refreshNotification(force = false) }
+            }
+        }
         mainHandler.post { statsSink?.success(statsJSON) }
     }
 
@@ -154,6 +336,17 @@ class FrierenVpnService : VpnService(), CoreCallback {
         return protect(fd.toInt())
     }
 
+    private fun requestTileRefresh() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runCatching {
+                TileService.requestListeningState(
+                    this,
+                    ComponentName(this, FrierenTileService::class.java)
+                )
+            }
+        }
+    }
+
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(NotificationManager::class.java)
@@ -161,42 +354,185 @@ class FrierenVpnService : VpnService(), CoreCallback {
                 CHANNEL_ID,
                 "FrierenVPN",
                 NotificationManager.IMPORTANCE_LOW
-            )
+            ).apply {
+                description = if (isEn) "Active VPN tunnel status and traffic" else "Статус активного VPN-туннеля и трафик"
+                setShowBadge(false)
+            }
             nm.createNotificationChannel(ch)
         }
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun refreshNotification(force: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && (now - lastNotifUpdateMs) < STATS_THROTTLE_MS) {
+            return
+        }
+        lastNotifUpdateMs = now
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification())
+    }
+
+    private fun buildNotification(): Notification {
+        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val openIntent = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_IMMUTABLE
+            pendingFlags
         )
         val stopIntent = PendingIntent.getService(
             this,
             1,
             Intent(this, FrierenVpnService::class.java).apply { action = ACTION_STOP },
-            PendingIntent.FLAG_IMMUTABLE
+            pendingFlags
         )
+        val nextServerIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, FrierenVpnService::class.java).apply { action = ACTION_NEXT_SERVER },
+            pendingFlags
+        )
+
+        val accentColor = when (currentState) {
+            "connected" -> 0xFF4ADE9A.toInt()
+            "error" -> 0xFFF16B79.toInt()
+            else -> 0xFFF5B763.toInt()
+        }
+
+        val stateLabel = when (currentState) {
+            "connected" -> if (isEn) "Connected • Protection active" else "Подключено • Защита активна"
+            "connecting" -> if (isEn) "Casting mana..." else "Подключение маны..."
+            "error" -> if (isEn) "Mimic error" else "Ошибка подключения"
+            else -> if (isEn) "Disconnected" else "Отключено"
+        }
+
+        val downSpeedStr = "${fmtBytes(lastRxBps)}/s"
+        val upSpeedStr = "${fmtBytes(lastTxBps)}/s"
+        val totalTrafficStr = "${if (isEn) "Total" else "Всего"}: ${fmtBytes(lastRxTotal + lastTxTotal)}"
+
+        val avatarBmp = getStyledAvatar(accentColor)
+        val runningTimer = currentState == "connected" && connectedElapsedBase > 0L
+
+        val compact = RemoteViews(packageName, R.layout.notification_frieren_compact).apply {
+            setImageViewBitmap(R.id.iv_avatar, avatarBmp)
+            setTextViewText(R.id.tv_server, currentServerName)
+            setTextViewText(R.id.tv_status_badge, currentModeLabel)
+            setTextColor(R.id.tv_status_badge, accentColor)
+            setTextViewText(
+                R.id.tv_speed_compact,
+                if (currentState == "connected") "↓ $downSpeedStr  •  ↑ $upSpeedStr" else stateLabel
+            )
+            if (runningTimer) {
+                setViewVisibility(R.id.ch_timer, View.VISIBLE)
+                setChronometer(R.id.ch_timer, connectedElapsedBase, null, true)
+            } else {
+                setViewVisibility(R.id.ch_timer, View.GONE)
+            }
+        }
+
+        val disconnectTitle = if (isEn) "Disconnect" else "Отключить"
+        val openTitle = if (isEn) "Open" else "Открыть"
+        val switchServerTitle = if (isEn) "⇄ Server" else "⇄ Сервер"
+
+        val expanded = RemoteViews(packageName, R.layout.notification_frieren_expanded).apply {
+            setImageViewBitmap(R.id.iv_avatar_big, avatarBmp)
+            setTextViewText(R.id.tv_server_big, currentServerName)
+            setTextViewText(R.id.tv_state_sub, stateLabel)
+            setTextColor(R.id.tv_state_sub, accentColor)
+            setTextViewText(R.id.tv_mode_chip, currentModeLabel)
+            if (runningTimer) {
+                setViewVisibility(R.id.ch_timer_big, View.VISIBLE)
+                setChronometer(R.id.ch_timer_big, connectedElapsedBase, null, true)
+            } else {
+                setViewVisibility(R.id.ch_timer_big, View.GONE)
+            }
+            setTextViewText(R.id.tv_down_rate, "↓ $downSpeedStr")
+            setTextViewText(R.id.tv_up_rate, "↑ $upSpeedStr")
+            setTextViewText(R.id.tv_total_traffic, totalTrafficStr)
+
+            setViewVisibility(
+                R.id.btn_switch_server,
+                if (hasMultipleServers) View.VISIBLE else View.GONE
+            )
+            setTextViewText(R.id.btn_switch_server, switchServerTitle)
+            setTextViewText(R.id.btn_disconnect, disconnectTitle)
+            setTextViewText(R.id.btn_open, openTitle)
+
+            setOnClickPendingIntent(R.id.btn_switch_server, nextServerIntent)
+            setOnClickPendingIntent(R.id.btn_disconnect, stopIntent)
+            setOnClickPendingIntent(R.id.btn_open, openIntent)
+        }
+
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
-        return builder
-            .setContentTitle("FrierenVPN")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+
+        builder
+            .setContentTitle("FrierenVPN • $currentServerName")
+            .setContentText("$stateLabel • ↓ $downSpeedStr ↑ $upSpeedStr")
+            .setSmallIcon(R.drawable.ic_frieren_tile)
+            .setColor(0xFF7B93FF.toInt())
             .setContentIntent(openIntent)
-            .addAction(Notification.Action.Builder(null, "Отключить", stopIntent).build())
             .setOngoing(true)
-            .build()
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            builder
+                .setStyle(Notification.DecoratedCustomViewStyle())
+                .setCustomContentView(compact)
+                .setCustomBigContentView(expanded)
+        } else {
+            @Suppress("DEPRECATION")
+            builder.addAction(R.drawable.ic_frieren_stop, disconnectTitle, stopIntent)
+        }
+
+        return builder.build()
     }
 
-    private fun updateNotification(text: String) {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTIF_ID, buildNotification(text))
+    private fun getStyledAvatar(accentColor: Int): Bitmap {
+        val existing = cachedAvatarBitmap
+        if (existing != null && cachedAvatarColor == accentColor) {
+            return existing
+        }
+        val sizePx = 128
+        val src = BitmapFactory.decodeResource(resources, R.drawable.frieren_notif_avatar)
+            ?: return Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val scaled = Bitmap.createScaledBitmap(src, sizePx, sizePx, true)
+        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+
+        val radius = sizePx * 0.24f
+        val rect = RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        canvas.drawRoundRect(rect, radius, radius, paint)
+        paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        canvas.drawBitmap(scaled, Rect(0, 0, sizePx, sizePx), rect, paint)
+
+        // Subtle Frieren status border ring
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 5f
+            color = accentColor
+        }
+        val insetRect = RectF(2.5f, 2.5f, sizePx - 2.5f, sizePx - 2.5f)
+        canvas.drawRoundRect(insetRect, radius - 2f, radius - 2f, borderPaint)
+
+        cachedAvatarColor = accentColor
+        cachedAvatarBitmap = out
+        return out
+    }
+
+    private fun fmtBytes(bytes: Long): String {
+        if (bytes < 1024L) return "$bytes B"
+        if (bytes < 1024L * 1024L) return String.format("%.1f KB", bytes / 1024.0)
+        if (bytes < 1024L * 1024L * 1024L) return String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+        return String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
     }
 }

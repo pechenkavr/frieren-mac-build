@@ -105,7 +105,10 @@ class AppStrings {
       isEn ? 'Update GeoIP / GeoSite' : 'Обновить GeoIP / GeoSite';
   String get resetSettings => isEn ? 'Reset' : 'Сброс';
   String get aboutApp => isEn ? 'About' : 'О программе';
-  String get urlSchemes => isEn ? 'URL Schemes' : 'URL-схемы';
+  String get urlSchemes => isEn ? 'Auto-import Links' : 'Ссылки автоимпорта';
+  String get urlSchemesSubtitle => isEn
+      ? 'Open links directly from browser & Telegram'
+      : 'Открытие ссылок прямо из Telegram и браузера';
   String get version => isEn ? 'Version' : 'Версия';
   String get xrayCoreTitle => isEn ? 'Xray Core & Geo' : 'Ядро Xray и Geo-базы';
   String get xrayVersionLabel => isEn ? 'Xray-core' : 'Версия Xray-core';
@@ -155,8 +158,8 @@ class AppStrings {
       : 'Нажмите «Из буфера» или «Добавить» чтобы импортировать любую подписку.';
   String get noSubsYet => isEn ? 'No subscriptions yet' : 'Подписок пока нет';
   String get noSubsYetHint => isEn
-      ? 'Paste any subscription link (vless, vmess, trojan, ss, json) or scan a QR code.'
-      : 'Вставьте ссылку любой подписки (vless, vmess, trojan, ss, json) или отсканируйте QR-код.';
+      ? 'Paste any subscription link, key, or scan a QR code.'
+      : 'Вставьте ссылку подписки, ключ или отсканируйте QR-код.';
   String get routingProfileOff =>
       isEn ? 'Routing profile • Per-App off' : 'Профиль правил • Per-App выкл.';
   String routingProfileMode(String mode) =>

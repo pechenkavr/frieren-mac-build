@@ -11,6 +11,7 @@ import 'package:window_manager/window_manager.dart';
 import '../core_bridge/dto/models.dart';
 import '../core_bridge/vpn_backend.dart';
 import '../data/db/app_database.dart';
+import 'widgets/country_flag.dart';
 
 final databaseProvider = Provider<AppDatabase>((ref) => AppDatabase());
 
@@ -248,10 +249,14 @@ class XrayReleaseCheckResult {
 class VpnController {
   final Ref _ref;
   StreamSubscription<DownloadProgressDto>? _progressSub;
+  StreamSubscription<VpnStatusDto>? _stateSub;
   bool _foregroundDownloadOwned = false;
 
   VpnController(this._ref) {
     _progressSub = _backend.watchDownloadProgress().listen(_onDownloadProgress);
+    if (Platform.isAndroid) {
+      _stateSub = _backend.watchState().listen(_onBackendState);
+    }
   }
 
   AppDatabase get _db => _ref.read(databaseProvider);
@@ -260,6 +265,33 @@ class VpnController {
 
   void dispose() {
     _progressSub?.cancel();
+    _stateSub?.cancel();
+  }
+
+  void _onBackendState(VpnStatusDto status) {
+    final nodeId = status.nodeId;
+    if (nodeId == null || nodeId <= 0) return;
+    if (status.state != VpnConnectionState.connected &&
+        status.state != VpnConnectionState.connecting) {
+      return;
+    }
+    final activeId = _ref.read(settingsProvider).valueOrNull?.activeNodeId;
+    if (activeId == nodeId) return;
+    Future.microtask(() => _syncActiveNodeFromService(nodeId));
+  }
+
+  Future<void> _syncActiveNodeFromService(int nodeId) async {
+    final node = await _db.getNodeById(nodeId);
+    if (node == null) return;
+    final current = _ref.read(settingsProvider).valueOrNull;
+    if (current?.activeNodeId == node.id &&
+        current?.activeSubscriptionId == node.subscriptionId) {
+      return;
+    }
+    await _ref.read(settingsProvider.notifier).update({
+      'active_node_id': node.id,
+      'active_subscription_id': node.subscriptionId,
+    });
   }
 
   void _onDownloadProgress(DownloadProgressDto p) {
@@ -429,8 +461,27 @@ class VpnController {
           ? <String>[]
           : await _db.getSelectedPerAppIdentifiers(platform, settings.perAppMode);
 
+      List<Map<String, dynamic>>? switchNodes;
+      if (Platform.isAndroid) {
+        final subNodes = await _db.getNodesForSubscription(node.subscriptionId);
+        final cycleNodes =
+            subNodes.length > 1 ? subNodes : await _db.getAllNodes();
+        if (cycleNodes.length > 1) {
+          switchNodes = cycleNodes
+              .map((n) => {
+                    'id': n.id,
+                    'name': formatServerDisplayName(n.name),
+                    'outbound_json': n.decodedOutbound,
+                  })
+              .toList();
+        }
+      }
+
       final startReq = <String, dynamic>{
         'node_id': node.id,
+        'server_name': formatServerDisplayName(node.name),
+        if (switchNodes != null) 'switch_nodes': switchNodes,
+        'locale': settings.locale,
         'tunnel_mode': settings.tunnelMode,
         'tun': {
           'mtu': 1500,

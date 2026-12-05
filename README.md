@@ -1,27 +1,30 @@
 # FrierenVPN Client (`frieren_app`)
 
-Кроссплатформенный VPN/Xray-клиент (полный аналог Happ) в тематике **Frieren: Beyond Journey's End** со светлой и тёмной темой, поддержкой любых подписок и ссылок (`vless`, `vmess`, `trojan`, `ss`, `hy2`, `socks`, `JSON`, `frierenvpn://`, `happ://`).
+Кроссплатформенный VPN/Xray-клиент (аналог Happ) в тематике **Frieren: Beyond Journey's End** со светлой и тёмной темой, поддержкой подписок и ссылок (`vless`, `vmess`, `trojan`, `ss`, `hy2`, `socks`, `JSON`, `frierenvpn://`, `happ://`).
 
 ## Требования для сборки
-- **Go 1.23+** и `gomobile` (`go install golang.org/x/mobile/cmd/gomobile@latest && gomobile init`)
+- **Go 1.26+** и `gomobile` (`go install golang.org/x/mobile/cmd/gomobile@latest && gomobile init`)
 - **Flutter 3.24+** (Dart 3.4+)
-- **Android SDK / NDK** (для Android)
+- **Android SDK / NDK** (для Android; сборка ядра 16KB page-aligned для Android 15–17)
 - **Visual Studio 2022 (Desktop C++ workload)** + **InnoSetup 6** (для Windows)
 
 ## Быстрый старт сборки
 
-1. **Скачать Geo-базы** в `assets/geo/`:
-   - `geosite.dat` и `geoip.dat` из [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest) (или обновить позже прямо из настроек приложения).
+1. **Скачать Geo-базы** (опционально; также можно скачать прямо из приложения):
+   - Поместите `geosite.dat` и `geoip.dat` в `assets/geo/` или обновите в разделе маршрутизации/настройках (живой прогресс скачивания отображается в верхнем баннере).
 2. **Собрать Go-ядро** (`libfrierencore.aar` для Android и `frieren-service.exe` для Windows):
    ```powershell
    .\scripts\build_core.ps1 -All
    ```
-3. **Инициализировать Flutter-платформы и собрать клиент** (внутри `frieren_app/app`):
+   Для тестирования на Android-эмуляторе (`x86_64`) добавьте `-IncludeEmulator`:
+   ```powershell
+   .\scripts\build_core.ps1 -Android -IncludeEmulator
+   ```
+3. **Установить зависимости Flutter** (из `frieren_app/app`):
    ```powershell
    flutter pub get
-   flutter create --platforms=android,windows .
    ```
-   > Примечание: в `app/android/app/build.gradle(.kts)` добавьте `implementation files("libs/libfrierencore.aar")` в `dependencies {}`.
+   > Примечание: Android Gradle-конфигурация (`app/android/*.gradle.kts`, подключение `libs/libfrierencore.aar`, ресурсы и манифест) уже настроена в репозитории.
 4. **Запуск на Windows в режиме разработки**:
    - В отдельном окне от имени администратора:
      ```powershell
@@ -31,9 +34,14 @@
      ```powershell
      flutter run -d windows
      ```
-5. **Сборка релизного APK / Windows-инсталлятора**:
+5. **Запуск / сборка на Android**:
    ```powershell
+   flutter run -d <device_id>
+   flutter build apk --debug
    flutter build apk --release
+   ```
+6. **Сборка Windows-релиза**:
+   ```powershell
    flutter build windows --release
    ```
    Затем скомпилируйте `installer/windows/frieren_vpn.iss` в InnoSetup.

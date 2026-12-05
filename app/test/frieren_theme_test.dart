@@ -211,11 +211,25 @@ void main() {
     );
 
     expect(
-      find.text('Нет активной подписки? Можете оформить её у нас!'),
+      find.text('Нет активной подписки?\nМожете оформить её у нас!'),
       findsOneWidget,
     );
-    expect(find.text('@FrierenVPN_Support_bot'), findsOneWidget);
+    expect(find.text('@FrierenVPN_bot'), findsOneWidget);
     expect(find.text('Сайт (скоро)'), findsOneWidget);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: FrierenLocaleScope(
+          lang: 'ru',
+          child: MaterialApp(
+            theme: FrierenTheme.dark(),
+            home: const Scaffold(body: NoSubscriptionPromoCard(compact: true)),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Нет активной подписки?'), findsOneWidget);
+    expect(find.text('Оформить'), findsOneWidget);
   });
 
   testWidgets('CountryFlagIcon draws vector flags without 2-letter text fallback for known countries',

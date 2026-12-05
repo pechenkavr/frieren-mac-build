@@ -437,6 +437,15 @@ class _MainShellState extends ConsumerState<_MainShell>
         ],
       ),
       actions: [
+        if (!isWide)
+          IconButton(
+            tooltip: s.navStats,
+            icon: Icon(
+              Icons.bar_chart_rounded,
+              color: _index == 4 ? tokens.manaViolet : null,
+            ),
+            onPressed: () => setState(() => _index = 4),
+          ),
         IconButton(
           tooltip: isDark
               ? (s.isEn ? 'Light theme' : 'Светлая тема')

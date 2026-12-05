@@ -28,11 +28,18 @@ type CoreCallback interface {
 	ProtectSocket(fd int) bool
 }
 
+// ProgressCallback receives download progress events even before FrierenVpnService starts.
+type ProgressCallback interface {
+	OnProgress(progressJSON string)
+}
+
 var (
-	once sync.Once
-	eng  *engine.Engine
-	cbMu sync.RWMutex
-	appCB CoreCallback
+	once   sync.Once
+	eng    *engine.Engine
+	cbMu   sync.RWMutex
+	appCB  CoreCallback
+	progMu sync.RWMutex
+	progCB ProgressCallback
 )
 
 type callbackAdapter struct{}
@@ -72,12 +79,21 @@ func (callbackAdapter) OnDownloadProgress(p types.DownloadProgress) {
 }
 
 func emitProgress(p types.DownloadProgress) {
+	b, _ := json.Marshal(p)
+	raw := string(b)
+
+	progMu.RLock()
+	pcb := progCB
+	progMu.RUnlock()
+	if pcb != nil {
+		pcb.OnProgress(raw)
+	}
+
 	cbMu.RLock()
 	cb := appCB
 	cbMu.RUnlock()
 	if cb != nil {
-		b, _ := json.Marshal(p)
-		cb.OnProgress(string(b))
+		cb.OnProgress(raw)
 	}
 }
 
@@ -120,6 +136,14 @@ func SetCallback(cb CoreCallback) {
 	cbMu.Lock()
 	appCB = cb
 	cbMu.Unlock()
+}
+
+// SetProgressCallback registers a UI-lifetime callback for download progress events.
+func SetProgressCallback(cb ProgressCallback) {
+	ensureInit()
+	progMu.Lock()
+	progCB = cb
+	progMu.Unlock()
 }
 
 // SetGeoDir sets the directory containing geosite.dat and geoip.dat.

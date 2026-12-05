@@ -334,14 +334,43 @@ class SettingsScreen extends ConsumerWidget {
                 ListTile(
                   dense: true,
                   title: Text(sStr.urlSchemes),
-                  trailing: Text(
-                    'frierenvpn://, happ://',
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 11,
-                      color: tokens.mutedText,
-                    ),
+                  subtitle: Text(
+                    sStr.urlSchemesSubtitle,
+                    style: TextStyle(fontSize: 11, color: tokens.mutedText),
                   ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final scheme in const ['frierenvpn://', 'happ://']) ...[
+                        Container(
+                          margin: const EdgeInsets.only(left: 4),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: tokens.subtleSurface,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: tokens.cardBorder),
+                          ),
+                          child: Text(
+                            scheme,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 10.5,
+                              color: tokens.manaViolet,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  onTap: () {
+                    ref.read(processBannerProvider.notifier).complete(
+                          sStr.isEn
+                              ? 'Supports frierenvpn:// and happ:// links for one-tap import'
+                              : 'Поддерживаются ссылки frierenvpn:// и happ:// для импорта в один тап',
+                          autoHide: const Duration(seconds: 4),
+                        );
+                  },
                 ),
                 ListTile(
                   dense: true,

@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/l10n/app_strings.dart';
 import '../../app/providers.dart';
 import '../../app/theme/frieren_theme.dart';
+import '../../core_bridge/dto/models.dart';
 
 class LogsScreen extends ConsumerStatefulWidget {
   const LogsScreen({super.key});
@@ -14,15 +15,41 @@ class LogsScreen extends ConsumerStatefulWidget {
 }
 
 class _LogsScreenState extends ConsumerState<LogsScreen> {
-  String _tab = 'all'; // all | xray | tun | core | error
+  static const List<String> _tabKeys = ['all', 'xray', 'tun', 'core', 'error'];
+  late final PageController _pageController;
+  int _tabIndex = 0;
 
   @override
-  Widget build(BuildContext context) {
-    final logs = ref.watch(logsProvider);
-    final tokens = Theme.of(context).extension<FrierenThemeTokens>()!;
-    final sStr = AppStrings.of(context);
-    final filtered = logs.where((l) {
-      switch (_tab) {
+  void initState() {
+    super.initState();
+    _pageController = PageController(initialPage: 0);
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  void _selectTab(int idx, {bool animate = true}) {
+    final clamped = idx.clamp(0, _tabKeys.length - 1);
+    setState(() => _tabIndex = clamped);
+    if (_pageController.hasClients) {
+      if (animate) {
+        _pageController.animateToPage(
+          clamped,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        _pageController.jumpToPage(clamped);
+      }
+    }
+  }
+
+  List<LogEntryDto> _filterLogs(List<LogEntryDto> logs, String tabKey) {
+    return logs.where((l) {
+      switch (tabKey) {
         case 'xray':
           return l.source == 'xray';
         case 'tun':
@@ -35,42 +62,115 @@ class _LogsScreenState extends ConsumerState<LogsScreen> {
           return true;
       }
     }).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final logs = ref.watch(logsProvider);
+    final tokens = Theme.of(context).extension<FrierenThemeTokens>()!;
+    final sStr = AppStrings.of(context);
+    final tabLabels = [
+      sStr.logsMain,
+      sStr.logsCore,
+      sStr.logsTunnel,
+      sStr.logsService,
+      sStr.logsErrors,
+    ];
+    final currentFiltered = _filterLogs(logs, _tabKeys[_tabIndex]);
+    final isWide = MediaQuery.of(context).size.width >= 600;
 
     return Column(
       children: [
         Container(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
           decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: tokens.cardBorder)),
           ),
           child: Row(
             children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: SegmentedButton<String>(
-                    style: const ButtonStyle(
-                      visualDensity: VisualDensity.compact,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              if (isWide)
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: SegmentedButton<int>(
+                      style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      segments: [
+                        for (int i = 0; i < _tabKeys.length; i++)
+                          ButtonSegment(value: i, label: Text(tabLabels[i])),
+                      ],
+                      selected: {_tabIndex},
+                      onSelectionChanged: (s) => _selectTab(s.first),
                     ),
-                    segments: [
-                      ButtonSegment(value: 'all', label: Text(sStr.logsMain)),
-                      ButtonSegment(value: 'xray', label: Text(sStr.logsCore)),
-                      ButtonSegment(value: 'tun', label: Text(sStr.logsTunnel)),
-                      ButtonSegment(value: 'core', label: Text(sStr.logsService)),
-                      ButtonSegment(value: 'error', label: Text(sStr.logsErrors)),
-                    ],
-                    selected: {_tab},
-                    onSelectionChanged: (s) => setState(() => _tab = s.first),
+                  ),
+                )
+              else
+                Expanded(
+                  child: Container(
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: tokens.subtleSurface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: tokens.cardBorder),
+                    ),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                          icon: Icon(
+                            Icons.chevron_left_rounded,
+                            size: 20,
+                            color: _tabIndex > 0
+                                ? tokens.manaViolet
+                                : tokens.mutedText.withValues(alpha: 0.35),
+                          ),
+                          onPressed: _tabIndex > 0
+                              ? () => _selectTab(_tabIndex - 1)
+                              : null,
+                        ),
+                        Expanded(
+                          child: Center(
+                            child: Text(
+                              '${tabLabels[_tabIndex]}  (${_tabIndex + 1}/${_tabKeys.length})',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                          icon: Icon(
+                            Icons.chevron_right_rounded,
+                            size: 20,
+                            color: _tabIndex < _tabKeys.length - 1
+                                ? tokens.manaViolet
+                                : tokens.mutedText.withValues(alpha: 0.35),
+                          ),
+                          onPressed: _tabIndex < _tabKeys.length - 1
+                              ? () => _selectTab(_tabIndex + 1)
+                              : null,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               IconButton(
                 tooltip: sStr.copyLogs,
+                visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.copy_all_rounded, size: 19),
                 onPressed: () {
-                  final text = filtered
+                  final text = currentFiltered
                       .map((e) => '[${e.level.toUpperCase()}][${e.source}] ${e.message}')
                       .join('\n');
                   Clipboard.setData(ClipboardData(text: text));
@@ -81,6 +181,7 @@ class _LogsScreenState extends ConsumerState<LogsScreen> {
               ),
               IconButton(
                 tooltip: sStr.clearLogs,
+                visualDensity: VisualDensity.compact,
                 icon: const Icon(Icons.delete_sweep_outlined, size: 19),
                 onPressed: () => ref.read(logsProvider.notifier).clear(),
               ),
@@ -88,50 +189,59 @@ class _LogsScreenState extends ConsumerState<LogsScreen> {
           ),
         ),
         Expanded(
-          child: filtered.isEmpty
-              ? Center(
+          child: PageView.builder(
+            controller: _pageController,
+            itemCount: _tabKeys.length,
+            onPageChanged: (idx) => setState(() => _tabIndex = idx),
+            itemBuilder: (context, pageIdx) {
+              final filtered = _filterLogs(logs, _tabKeys[pageIdx]);
+              if (filtered.isEmpty) {
+                return Center(
                   child: Text(
                     sStr.logsEmpty,
                     style: TextStyle(color: tokens.mutedText),
                   ),
-                )
-              : ListView.builder(
-                  reverse: true,
-                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 16),
-                  itemCount: filtered.length,
-                  itemBuilder: (context, idx) {
-                    final entry = filtered[filtered.length - 1 - idx];
-                    final color = entry.level == 'error'
-                        ? tokens.mimicCrimson
-                        : entry.level == 'warn'
-                            ? tokens.staffGold
-                            : tokens.shieldTeal;
-                    final dt = DateTime.fromMillisecondsSinceEpoch(
-                        entry.timestamp * 1000);
-                    final ts =
-                        '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
+                );
+              }
+              return ListView.builder(
+                reverse: true,
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 16),
+                itemCount: filtered.length,
+                itemBuilder: (context, idx) {
+                  final entry = filtered[filtered.length - 1 - idx];
+                  final color = entry.level == 'error'
+                      ? tokens.mimicCrimson
+                      : entry.level == 'warn'
+                          ? tokens.staffGold
+                          : tokens.shieldTeal;
+                  final dt = DateTime.fromMillisecondsSinceEpoch(
+                      entry.timestamp * 1000);
+                  final ts =
+                      '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}:${dt.second.toString().padLeft(2, '0')}';
 
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
-                      child: SelectableText.rich(
-                        TextSpan(
-                          style: const TextStyle(
-                            fontFamily: 'monospace',
-                            fontSize: 12,
-                            height: 1.35,
-                          ),
-                          children: [
-                            TextSpan(
-                              text: '[$ts] [${entry.source.toUpperCase()}] ',
-                              style: TextStyle(color: color, fontWeight: FontWeight.w700),
-                            ),
-                            TextSpan(text: entry.message),
-                          ],
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: SelectableText.rich(
+                      TextSpan(
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                          height: 1.35,
                         ),
+                        children: [
+                          TextSpan(
+                            text: '[$ts] [${entry.source.toUpperCase()}] ',
+                            style: TextStyle(color: color, fontWeight: FontWeight.w700),
+                          ),
+                          TextSpan(text: entry.message),
+                        ],
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  );
+                },
+              );
+            },
+          ),
         ),
       ],
     );

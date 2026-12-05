@@ -143,15 +143,115 @@ class FrierenPromoBanner extends ConsumerWidget {
 
 /// Built-in promotional card displayed when the user has no subscriptions added yet.
 class NoSubscriptionPromoCard extends ConsumerWidget {
-  const NoSubscriptionPromoCard({super.key});
+  final bool compact;
+  const NoSubscriptionPromoCard({super.key, this.compact = false});
 
-  static const String telegramBotUrl = 'https://t.me/FrierenVPN_Support_bot';
+  static const String telegramBotUrl = 'https://t.me/FrierenVPN_bot';
   static const String websiteUrl = ''; // TODO: вставить URL сайта FrierenVPN, когда будет готов
+
+  void _openWebsite(WidgetRef ref, AppStrings sStr) {
+    if (websiteUrl.isEmpty) {
+      ref.read(processBannerProvider.notifier).complete(
+            sStr.isEn
+                ? 'Website coming soon — please use @FrierenVPN_bot for now'
+                : 'Сайт скоро откроется — пока оформить подписку можно в @FrierenVPN_bot',
+            autoHide: const Duration(seconds: 4),
+          );
+      return;
+    }
+    launchUrl(Uri.parse(websiteUrl), mode: LaunchMode.externalApplication);
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final tokens = Theme.of(context).extension<FrierenThemeTokens>()!;
     final sStr = AppStrings.of(context);
+
+    if (compact) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: Theme.of(context).cardColor,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: tokens.staffGold.withValues(alpha: 0.45)),
+        ),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset(
+                'assets/icons/app_icon.jpg',
+                width: 34,
+                height: 34,
+                cacheWidth: 72,
+                fit: BoxFit.cover,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    sStr.isEn ? 'No subscription yet?' : 'Нет активной подписки?',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      height: 1.2,
+                    ),
+                  ),
+                  Text(
+                    sStr.isEn ? 'Get yours via bot or site' : 'Оформите доступ у нас!',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: tokens.mutedText,
+                      height: 1.25,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            IconButton.outlined(
+              tooltip: sStr.isEn ? 'Website (soon)' : 'Сайт (скоро)',
+              style: IconButton.styleFrom(
+                padding: const EdgeInsets.all(7),
+                minimumSize: const Size(34, 34),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                side: BorderSide(color: tokens.cardBorder),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              onPressed: () => _openWebsite(ref, sStr),
+              icon: Icon(Icons.public_rounded, size: 16, color: tokens.mutedText),
+            ),
+            const SizedBox(width: 6),
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () => launchUrl(
+                Uri.parse(telegramBotUrl),
+                mode: LaunchMode.externalApplication,
+              ),
+              icon: const Icon(Icons.telegram, size: 15),
+              label: Text(
+                sStr.isEn ? 'Get VPN' : 'Оформить',
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -164,6 +264,7 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(8),
@@ -171,6 +272,7 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
                   'assets/icons/app_icon.jpg',
                   width: 38,
                   height: 38,
+                  cacheWidth: 80,
                   fit: BoxFit.cover,
                 ),
               ),
@@ -181,19 +283,24 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
                   children: [
                     Text(
                       sStr.isEn
-                          ? 'No active subscription? Get one with us!'
-                          : 'Нет активной подписки? Можете оформить её у нас!',
+                          ? 'No active subscription?\nGet one with us!'
+                          : 'Нет активной подписки?\nМожете оформить её у нас!',
                       style: const TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w700,
+                        height: 1.25,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 4),
                     Text(
                       sStr.isEn
-                          ? 'Fast servers, white-list bypass, and stable connection across Windows & Android.'
-                          : 'Быстрые серверы, обход белых списков и стабильное соединение без ограничений.',
-                      style: TextStyle(fontSize: 11.5, color: tokens.mutedText),
+                          ? 'Fast servers, white-list bypass, Windows & Android.'
+                          : 'Быстрые серверы, обход белых списков, Windows и Android.',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        height: 1.3,
+                        color: tokens.mutedText,
+                      ),
                     ),
                   ],
                 ),
@@ -201,36 +308,42 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
             ],
           ),
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          Row(
             children: [
-              FilledButton.icon(
-                onPressed: () => launchUrl(
-                  Uri.parse(telegramBotUrl),
-                  mode: LaunchMode.externalApplication,
+              Expanded(
+                flex: 3,
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                  ),
+                  onPressed: () => launchUrl(
+                    Uri.parse(telegramBotUrl),
+                    mode: LaunchMode.externalApplication,
+                  ),
+                  icon: const Icon(Icons.telegram, size: 16),
+                  label: const Text(
+                    '@FrierenVPN_bot',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12),
+                  ),
                 ),
-                icon: const Icon(Icons.telegram, size: 16),
-                label: const Text('@FrierenVPN_Support_bot'),
               ),
-              OutlinedButton.icon(
-                onPressed: websiteUrl.isEmpty
-                    ? () {
-                        ref.read(processBannerProvider.notifier).complete(
-                              sStr.isEn
-                                  ? 'Website coming soon — please use @FrierenVPN_Support_bot for now'
-                                  : 'Сайт скоро откроется — пока оформить подписку можно в @FrierenVPN_Support_bot',
-                              autoHide: const Duration(seconds: 4),
-                            );
-                      }
-                    : () => launchUrl(
-                          Uri.parse(websiteUrl),
-                          mode: LaunchMode.externalApplication,
-                        ),
-                icon: Icon(Icons.public_rounded, size: 16, color: tokens.mutedText),
-                label: Text(
-                  sStr.isEn ? 'Website (soon)' : 'Сайт (скоро)',
-                  style: TextStyle(color: tokens.mutedText),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 2,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                  ),
+                  onPressed: () => _openWebsite(ref, sStr),
+                  icon: Icon(Icons.public_rounded, size: 15, color: tokens.mutedText),
+                  label: Text(
+                    sStr.isEn ? 'Website (soon)' : 'Сайт (скоро)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: tokens.mutedText),
+                  ),
                 ),
               ),
             ],

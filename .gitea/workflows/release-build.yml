@@ -43,10 +43,11 @@ jobs:
         working-directory: core
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/26.3.11579264
+          CGO_LDFLAGS: "-Wl,-z,max-page-size=16384"
         run: |
           go mod tidy
           mkdir -p ../app/android/app/libs
-          gomobile bind -v -androidapi 21 -target=android/arm64,android/armeabi-v7a -o ../app/android/app/libs/libfrierencore.aar ./cmd/mobile
+          gomobile bind -v -androidapi 21 -target=android/arm64,android/arm -o ../app/android/app/libs/libfrierencore.aar ./cmd/mobile
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -57,18 +58,15 @@ jobs:
         working-directory: app
         run: |
           flutter pub get
-          mkdir -p /tmp/frieren_android_main
-          cp -r android/app/src/main/* /tmp/frieren_android_main/
-          flutter create --org vpn.frieren --platforms=android .
-          rm -rf android/app/src/main/kotlin/vpn/frieren/frieren_vpn
-          cp -rf /tmp/frieren_android_main/* android/app/src/main/
-          rm -rf /tmp/frieren_android_main
-          if [ -f android/app/build.gradle.kts ]; then
+          if [ ! -f android/app/build.gradle.kts ]; then
+            mkdir -p /tmp/frieren_android_main
+            cp -r android/app/src/main/* /tmp/frieren_android_main/
+            flutter create --org vpn.frieren --platforms=android .
+            rm -rf android/app/src/main/kotlin/vpn/frieren/frieren_vpn
+            cp -rf /tmp/frieren_android_main/* android/app/src/main/
+            rm -rf /tmp/frieren_android_main
             sed -i 's/vpn\.frieren\.frieren_vpn/vpn.frieren.app/g' android/app/build.gradle.kts
             grep -q "libfrierencore.aar" android/app/build.gradle.kts || printf '\ndependencies {\n    implementation(files("libs/libfrierencore.aar"))\n}\n' >> android/app/build.gradle.kts
-          elif [ -f android/app/build.gradle ]; then
-            sed -i 's/vpn\.frieren\.frieren_vpn/vpn.frieren.app/g' android/app/build.gradle
-            grep -q "libfrierencore.aar" android/app/build.gradle || printf '\ndependencies {\n    implementation files("libs/libfrierencore.aar")\n}\n' >> android/app/build.gradle
           fi
           flutter build apk --release
 

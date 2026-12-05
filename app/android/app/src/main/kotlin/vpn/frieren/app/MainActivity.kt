@@ -1,16 +1,20 @@
 package vpn.frieren.app
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import mobile.Mobile
+import mobile.ProgressCallback
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -22,10 +26,25 @@ class MainActivity : FlutterActivity() {
         private const val LOGS_CHANNEL = "vpn.frieren.app/logs"
         private const val PROGRESS_CHANNEL = "vpn.frieren.app/progress"
         private const val VPN_PREPARE_REQ = 10042
+        private const val NOTIF_PERM_REQ = 10043
+    }
+
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIF_PERM_REQ)
+            }
+        }
     }
 
     private var pendingStartJson: String? = null
     private var pendingResult: MethodChannel.Result? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val progressBridge = object : ProgressCallback {
+        override fun onProgress(progressJSON: String) {
+            mainHandler.post { FrierenVpnService.progressSink?.success(progressJSON) }
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -82,9 +101,11 @@ class MainActivity : FlutterActivity() {
                         if (geoDir.isNotEmpty()) {
                             Mobile.setGeoDir(geoDir)
                         }
+                        Mobile.setProgressCallback(progressBridge)
                         result.success(true)
                     }
                     "startVpn" -> {
+                        ensureNotificationPermission()
                         val reqJson = call.argument<String>("request_json") ?: "{}"
                         val prep = VpnService.prepare(this)
                         if (prep != null) {
