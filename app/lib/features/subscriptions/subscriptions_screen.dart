@@ -485,6 +485,7 @@ class _SubscriptionCard extends StatelessWidget {
     return Card(
       child: ExpansionTile(
         initiallyExpanded: true,
+        controlAffinity: ListTileControlAffinity.leading,
         shape: const Border(),
         title: Row(
           children: [

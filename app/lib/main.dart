@@ -10,11 +10,13 @@ import 'package:window_manager/window_manager.dart';
 
 import 'app/l10n/app_strings.dart';
 import 'app/providers.dart';
+import 'app/theme/frieren_motion.dart';
 import 'app/theme/frieren_theme.dart';
+import 'app/widgets/cosmic_backdrop.dart';
+import 'app/widgets/motion_primitives.dart';
 import 'app/widgets/process_banner.dart';
 import 'core_bridge/dto/models.dart';
-import 'features/diagnostics/logs_screen.dart';
-import 'features/diagnostics/stats_screen.dart';
+import 'features/diagnostics/diagnostics_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/routing/routing_screen.dart';
 import 'features/settings/settings_screen.dart';
@@ -26,8 +28,8 @@ Future<void> main() async {
   if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
     await windowManager.ensureInitialized();
     const options = WindowOptions(
-      size: Size(1020, 680),
-      minimumSize: Size(440, 600),
+      size: Size(1160, 760),
+      minimumSize: Size(440, 620),
       center: true,
       title: 'FrierenVPN',
     );
@@ -288,20 +290,9 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
 
   @override
   Widget build(BuildContext context) {
-    final themeAndLocale = ref.watch(
-      settingsProvider.select((s) {
-        final v = s.valueOrNull;
-        return (v?.themeMode ?? 'system', v?.locale == 'en' ? 'en' : 'ru');
-      }),
+    final localeStr = ref.watch(
+      settingsProvider.select((s) => s.valueOrNull?.locale == 'en' ? 'en' : 'ru'),
     );
-
-    final modeStr = themeAndLocale.$1;
-    final localeStr = themeAndLocale.$2;
-    final themeMode = modeStr == 'light'
-        ? ThemeMode.light
-        : modeStr == 'dark'
-            ? ThemeMode.dark
-            : ThemeMode.system;
 
     return FrierenLocaleScope(
       lang: localeStr,
@@ -311,9 +302,9 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
         debugShowCheckedModeBanner: false,
         scaffoldMessengerKey: _scaffoldKey,
         locale: Locale(localeStr),
-        theme: FrierenTheme.light(),
+        theme: FrierenTheme.dark(),
         darkTheme: FrierenTheme.dark(),
-        themeMode: themeMode,
+        themeMode: ThemeMode.dark,
         themeAnimationDuration: Duration.zero,
         localizationsDelegates: const [
           GlobalMaterialLocalizations.delegate,
@@ -337,8 +328,17 @@ class _MainShell extends ConsumerStatefulWidget {
 class _MainShellState extends ConsumerState<_MainShell>
     with WidgetsBindingObserver {
   int _index = 0;
+  final Set<int> _visitedTabs = {0};
   int _routingInitialTab = 0;
+  int _diagInitialTab = 0;
   bool _inBackground = false;
+
+  void _selectTab(int i) {
+    setState(() {
+      _index = i;
+      _visitedTabs.add(i);
+    });
+  }
 
   @override
   void initState() {
@@ -373,189 +373,572 @@ class _MainShellState extends ConsumerState<_MainShell>
 
     final pages = [
       HomeScreen(
-        onOpenSubscriptions: () => setState(() => _index = 1),
-        onOpenRouting: () => setState(() {
+        onOpenSubscriptions: () => _selectTab(1),
+        onOpenRouting: () {
           _routingInitialTab = 0;
-          _index = 2;
-        }),
+          _selectTab(2);
+        },
       ),
       SubscriptionsScreen(
-        onNodeSelected: () => setState(() => _index = 0),
+        onNodeSelected: () => _selectTab(0),
       ),
       RoutingScreen(initialTab: _routingInitialTab),
+      DiagnosticsScreen(initialTab: _diagInitialTab),
       SettingsScreen(
-        onOpenRouting: () => setState(() {
+        onOpenRouting: () {
           _routingInitialTab = 0;
-          _index = 2;
-        }),
-        onOpenPerApp: () => setState(() {
+          _selectTab(2);
+        },
+        onOpenPerApp: () {
           _routingInitialTab = 1;
-          _index = 2;
-        }),
-        onOpenLogs: () => setState(() => _index = 5),
+          _selectTab(2);
+        },
+        onOpenLogs: () {
+          _diagInitialTab = 1;
+          _selectTab(3);
+        },
       ),
-      const StatsScreen(),
-      const LogsScreen(),
     ];
 
     final titles = [
       'FrierenVPN',
       s.titleSubs,
       s.titleRouting,
+      s.titleMonitor,
       s.titleSettings,
-      s.titleStats,
-      s.titleLogs,
     ];
 
     final stackChildren = [
       for (int i = 0; i < pages.length; i++)
-        TickerMode(
-          enabled: !_inBackground && _index == i,
-          child: RepaintBoundary(child: pages[i]),
-        ),
+        _visitedTabs.contains(i)
+            ? TickerMode(
+                enabled: !_inBackground && _index == i,
+                child: RepaintBoundary(
+                  child: _TabMotionSlot(
+                    active: _index == i,
+                    child: pages[i],
+                  ),
+                ),
+              )
+            : const SizedBox.shrink(),
     ];
 
+    final isConnected = status.state == VpnConnectionState.connected;
+    final isConnecting = status.state == VpnConnectionState.connecting ||
+        status.state == VpnConnectionState.disconnecting;
+    final statusColor = isConnected
+        ? tokens.livePulse
+        : isConnecting
+            ? tokens.staffGold
+            : status.state == VpnConnectionState.error
+                ? tokens.mimicCrimson
+                : tokens.mutedText.withValues(alpha: 0.45);
+
+    final fastDur = FrierenMotion.resolve(context, FrierenMotion.fast);
+
+    final statusPillLabel = isConnected
+        ? (s.isEn ? 'SHIELD ON' : 'ЗАЩИТА')
+        : isConnecting
+            ? (s.isEn ? 'WARP' : 'ПРЫЖОК')
+            : status.state == VpnConnectionState.error
+                ? (s.isEn ? 'ERROR' : 'СБОЙ')
+                : (s.isEn ? 'IDLE' : 'ПОКОЙ');
+
     final appBar = AppBar(
+      backgroundColor: isDark
+          ? const Color(0xFF050505).withValues(alpha: 0.82)
+          : Colors.white.withValues(alpha: 0.92),
       bottom: PreferredSize(
         preferredSize: const Size.fromHeight(1),
-        child: Container(height: 1, color: tokens.cardBorder),
+        child: Container(
+          height: 1,
+          color: isConnected
+              ? tokens.shieldTeal.withValues(alpha: 0.35)
+              : tokens.cardBorder,
+        ),
       ),
       title: Row(
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: Image.asset(
-              'assets/icons/app_icon.jpg',
-              width: 28,
-              height: 28,
-              cacheWidth: 64,
-              fit: BoxFit.cover,
+          AnimatedContainer(
+            duration: fastDur,
+            curve: FrierenMotion.easeOutCrisp,
+            padding: const EdgeInsets.all(1.5),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: isConnected
+                    ? tokens.shieldTeal.withValues(alpha: 0.85)
+                    : tokens.cardBorder,
+              ),
+              boxShadow: isConnected
+                  ? [
+                      BoxShadow(
+                        color: tokens.shieldTeal.withValues(alpha: 0.32),
+                        blurRadius: 12,
+                      ),
+                    ]
+                  : const [],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.asset(
+                'assets/icons/app_icon.jpg',
+                width: 28,
+                height: 28,
+                cacheWidth: 64,
+                fit: BoxFit.cover,
+              ),
             ),
           ),
-          const SizedBox(width: 10),
-          Text(titles[_index]),
+          const SizedBox(width: 11),
+          Expanded(
+            child: AnimatedSwitcher(
+              duration: FrierenMotion.resolve(
+                context,
+                const Duration(milliseconds: 320),
+              ),
+              layoutBuilder: (current, previous) => Stack(
+                alignment: Alignment.centerLeft,
+                children: [
+                  ...previous,
+                  if (current != null) current,
+                ],
+              ),
+              transitionBuilder: (child, anim) {
+                final reveal = CurvedAnimation(
+                  parent: anim,
+                  curve: const Interval(0.45, 1.0, curve: Curves.easeOutCubic),
+                );
+                return ClipRect(
+                  child: FadeTransition(
+                    opacity: reveal,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0, 0.28),
+                        end: Offset.zero,
+                      ).animate(reveal),
+                      child: child,
+                    ),
+                  ),
+                );
+              },
+              child: Text(
+                titles[_index],
+                key: ValueKey('appbar_${_index}_${titles[_index]}'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
         ],
       ),
       actions: [
-        if (!isWide)
-          IconButton(
-            tooltip: s.navStats,
-            icon: Icon(
-              Icons.bar_chart_rounded,
-              color: _index == 4 ? tokens.manaViolet : null,
+        AnimatedContainer(
+          duration: fastDur,
+          curve: FrierenMotion.easeOutCrisp,
+          margin: const EdgeInsets.only(right: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: tokens.subtleSurface,
+            borderRadius: BorderRadius.circular(99),
+            border: Border.all(
+              color: isConnected
+                  ? Colors.white.withValues(alpha: 0.45)
+                  : isConnecting
+                      ? tokens.staffGold.withValues(alpha: 0.50)
+                      : tokens.cardBorder,
             ),
-            onPressed: () => setState(() => _index = 4),
           ),
-        IconButton(
-          tooltip: isDark
-              ? (s.isEn ? 'Light theme' : 'Светлая тема')
-              : (s.isEn ? 'Dark theme' : 'Тёмная тема'),
-          icon: Icon(isDark ? Icons.wb_sunny_outlined : Icons.nights_stay_outlined),
-          onPressed: () {
-            final next = isDark ? 'light' : 'dark';
-            ref.read(settingsProvider.notifier).update({'theme_mode': next});
-          },
-        ),
-        Padding(
-          padding: const EdgeInsets.only(right: 14, left: 4),
-          child: Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: status.state == VpnConnectionState.connected
-                  ? tokens.shieldTeal
-                  : status.state == VpnConnectionState.error
-                      ? tokens.mimicCrimson
-                      : tokens.mutedText.withValues(alpha: 0.4),
-            ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 6.5,
+                height: 6.5,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: statusColor,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                statusPillLabel,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.6,
+                  color: isConnected
+                      ? Colors.white
+                      : isConnecting
+                          ? tokens.staffGold
+                          : tokens.mutedText,
+                ),
+              ),
+            ],
           ),
         ),
       ],
     );
 
+    final navItems = [
+      (Icons.shield_outlined, Icons.shield_rounded, s.navHome),
+      (Icons.dns_outlined, Icons.dns_rounded, s.navSubs),
+      (Icons.alt_route_rounded, Icons.alt_route_rounded, s.navRouting),
+      (Icons.monitor_heart_outlined, Icons.monitor_heart_rounded, s.navMonitor),
+      (Icons.tune_rounded, Icons.tune_rounded, s.navSettings),
+    ];
+
     final Widget shell = isWide
         ? Scaffold(
+            backgroundColor: Colors.transparent,
             appBar: appBar,
-            body: Row(
-              children: [
-                NavigationRail(
-                  minWidth: 88,
-                  selectedIndex: _index,
-                  onDestinationSelected: (i) => setState(() => _index = i),
-                  labelType: NavigationRailLabelType.all,
-                  destinations: [
-                    NavigationRailDestination(
-                      icon: const Icon(Icons.shield_outlined),
-                      selectedIcon: const Icon(Icons.shield_rounded),
-                      label: Text(s.navHome),
-                    ),
-                    NavigationRailDestination(
-                      icon: const Icon(Icons.dns_outlined),
-                      selectedIcon: const Icon(Icons.dns_rounded),
-                      label: Text(s.navSubs),
-                    ),
-                    NavigationRailDestination(
-                      icon: const Icon(Icons.alt_route_rounded),
-                      label: Text(s.navRouting),
-                    ),
-                    NavigationRailDestination(
-                      icon: const Icon(Icons.tune_rounded),
-                      label: Text(s.navSettings),
-                    ),
-                    NavigationRailDestination(
-                      icon: const Icon(Icons.bar_chart_rounded),
-                      label: Text(s.navStats),
-                    ),
-                    NavigationRailDestination(
-                      icon: const Icon(Icons.terminal_rounded),
-                      label: Text(s.navLogs),
-                    ),
-                  ],
+            body: IndexedStack(index: _index, children: stackChildren),
+            bottomNavigationBar: Container(
+              decoration: BoxDecoration(
+                color: isDark
+                    ? const Color(0xFF050505).withValues(alpha: 0.94)
+                    : Colors.white.withValues(alpha: 0.96),
+                border: Border(top: BorderSide(color: tokens.cardBorder)),
+              ),
+              child: Center(
+                heightFactor: 1.0,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 660),
+                  child: SolairScrubberDock(
+                    items: navItems,
+                    selectedIndex: _index,
+                    accentColor: isConnected ? tokens.shieldTeal : tokens.manaViolet,
+                    onSelect: _selectTab,
+                  ),
                 ),
-                VerticalDivider(width: 1, color: tokens.cardBorder),
-                Expanded(child: IndexedStack(index: _index, children: stackChildren)),
-              ],
+              ),
             ),
           )
         : Scaffold(
+            backgroundColor: Colors.transparent,
             appBar: appBar,
             body: IndexedStack(index: _index, children: stackChildren),
-            bottomNavigationBar: NavigationBar(
-              selectedIndex: _index == 5 ? 4 : (_index == 4 ? 0 : _index),
-              onDestinationSelected: (i) => setState(() => _index = (i == 4 ? 5 : i)),
-              destinations: [
-                NavigationDestination(
-                  icon: const Icon(Icons.shield_outlined),
-                  selectedIcon: const Icon(Icons.shield_rounded),
-                  label: s.navHome,
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.dns_outlined),
-                  selectedIcon: const Icon(Icons.dns_rounded),
-                  label: s.navSubs,
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.alt_route_rounded),
-                  label: s.navRouting,
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.tune_rounded),
-                  label: s.navSettings,
-                ),
-                NavigationDestination(
-                  icon: const Icon(Icons.terminal_rounded),
-                  label: s.navLogs,
-                ),
-              ],
+            bottomNavigationBar: SolairScrubberDock(
+              items: navItems,
+              selectedIndex: _index,
+              accentColor: isConnected ? tokens.shieldTeal : tokens.manaViolet,
+              onSelect: _selectTab,
             ),
           );
 
-    return Stack(
-      children: [
-        shell,
-        const TopProcessBanner(),
-      ],
+    return ColoredBox(
+      color: Theme.of(context).scaffoldBackgroundColor,
+      child: Stack(
+        children: [
+          _CosmicShellBackdrop(child: shell),
+          const TopProcessBanner(),
+          const LaunchStarburstOverlay(),
+        ],
+      ),
+    );
+  }
+}
+
+/// Silky pure monochrome Lunar Eclipse launch sequence:
+/// 1. Crisp B&W "FrierenVPN" wordmark glides serenely into focus over subtle eclipse rings.
+/// 2. Pure monochrome-framed app icon emerges smoothly upward as the wordmark settles below.
+/// 3. Seamless fade directly into the live Cosmic workspace.
+class LaunchStarburstOverlay extends StatefulWidget {
+  const LaunchStarburstOverlay({super.key});
+
+  @override
+  State<LaunchStarburstOverlay> createState() => _LaunchStarburstOverlayState();
+}
+
+class _LaunchStarburstOverlayState extends State<LaunchStarburstOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  Timer? _startDelayTimer;
+  bool _done = false;
+
+  // Monochrome luminance matrix for 100% pure B&W intro presentation.
+  static const List<double> _bwMatrix = <double>[
+    0.2126, 0.7152, 0.0722, 0, 0,
+    0.2126, 0.7152, 0.0722, 0, 0,
+    0.2126, 0.7152, 0.0722, 0, 0,
+    0,      0,      0,      1, 0,
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 2700),
+    )..addStatusListener((st) {
+        if (st == AnimationStatus.completed && mounted) {
+          setState(() => _done = true);
+        }
+      });
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _startDelayTimer = Timer(const Duration(milliseconds: 90), () {
+        if (mounted && !_done) {
+          _ctrl.forward(from: 0.0);
+        }
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _startDelayTimer?.cancel();
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_done) return const SizedBox.shrink();
+    const fg = Colors.white;
+
+    return SizedBox.expand(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          _ctrl.stop();
+          setState(() => _done = true);
+        },
+        child: AnimatedBuilder(
+          animation: _ctrl,
+          builder: (context, iconWidget) {
+            final t = _ctrl.value;
+
+            // Phase 1 (0.00..0.48): Calm weightless wordmark glide into dead center
+            final glideU = (t / 0.48).clamp(0.0, 1.0);
+            final glideEase = Curves.easeInOutCubic.transform(glideU);
+
+            // Phase 2 (0.36..0.76): Smooth vertical emerge of monochrome icon above title
+            final iconU = ((t - 0.36) / 0.40).clamp(0.0, 1.0);
+            final iconEase = Curves.easeInOutCubic.transform(iconU);
+
+            // Phase 3 (0.76..1.00): Gentle sine dissolve straight into the live app
+            final exitU = ((t - 0.76) / 0.24).clamp(0.0, 1.0);
+            final exitEase = Curves.easeInOutSine.transform(exitU);
+
+            final overlayOpacity = (1.0 - exitEase).clamp(0.0, 1.0);
+            final sceneScale = 1.0 + 0.018 * exitEase;
+
+            final titleScale = 1.24 - 0.24 * glideEase - 0.04 * iconEase;
+            final titleY = (14.0 * (1.0 - glideEase)) + (44.0 * iconEase);
+            final titleOpacity =
+                Curves.easeOutCubic.transform((t / 0.22).clamp(0.0, 1.0));
+            final letterSpacing = 4.2 - 5.2 * glideEase;
+
+            final iconOpacity = iconEase;
+            final iconY = 8.0 - 52.0 * iconEase;
+            final iconScale = 0.88 + 0.12 * iconEase;
+
+            return Opacity(
+              opacity: overlayOpacity,
+              child: Transform.scale(
+                scale: sceneScale,
+                child: Container(
+                  color: const Color(0xFF000000),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    alignment: Alignment.center,
+                    children: [
+                      Positioned.fill(
+                        child: CustomPaint(
+                          painter: IntroWarpStarsPainter(
+                            progress: t,
+                            starColor: fg,
+                          ),
+                        ),
+                      ),
+                      if (iconOpacity > 0.01)
+                        Center(
+                          child: Opacity(
+                            opacity: iconOpacity,
+                            child: Transform.translate(
+                              offset: Offset(0, iconY),
+                              child: Transform.scale(
+                                scale: iconScale,
+                                child: iconWidget,
+                              ),
+                            ),
+                          ),
+                        ),
+                      Center(
+                        child: Opacity(
+                          opacity: titleOpacity,
+                          child: Transform.translate(
+                            offset: Offset(0, titleY),
+                            child: Transform.scale(
+                              scale: titleScale,
+                              child: Text(
+                                'FrierenVPN',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 40,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: letterSpacing,
+                                  color: fg,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+          child: Container(
+            padding: const EdgeInsets.all(2.5),
+            decoration: BoxDecoration(
+              color: const Color(0xFF080808),
+              borderRadius: BorderRadius.circular(23),
+              border: Border.all(
+                color: fg.withValues(alpha: 0.72),
+                width: 1.2,
+              ),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(20),
+              child: ColorFiltered(
+                colorFilter: const ColorFilter.matrix(_bwMatrix),
+                child: Image.asset(
+                  'assets/icons/app_icon.jpg',
+                  width: 76,
+                  height: 76,
+                  cacheWidth: 160,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class IntroWarpStarsPainter extends CustomPainter {
+  final double progress;
+  final Color starColor;
+
+  const IntroWarpStarsPainter({
+    required this.progress,
+    required this.starColor,
+  });
+
+  static final Paint _ringPaint = Paint()..style = PaintingStyle.stroke;
+  static final Paint _dotPaint = Paint()..style = PaintingStyle.fill;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final maxR = size.longestSide * 0.55;
+    if (maxR <= 2.0) return;
+
+    final center = Offset(size.width / 2, size.height / 2);
+    final ease = Curves.easeInOutCubic.transform(progress.clamp(0.0, 1.0));
+    final fadeEnv = progress < 0.75
+        ? Curves.easeOut.transform((progress / 0.35).clamp(0.0, 1.0))
+        : (1.0 - ((progress - 0.75) / 0.25)).clamp(0.0, 1.0);
+
+    // Subtle monochrome eclipse aperture rings
+    final outerR = (54.0 + ease * (maxR * 0.55)).clamp(12.0, maxR);
+    final innerR = (28.0 + ease * (maxR * 0.30)).clamp(8.0, maxR);
+    _ringPaint
+      ..strokeWidth = 0.9
+      ..color = starColor.withValues(alpha: (0.14 * fadeEnv).clamp(0.0, 0.22));
+    canvas.drawCircle(center, outerR, _ringPaint);
+
+    _ringPaint
+      ..strokeWidth = 1.2
+      ..color = starColor.withValues(alpha: (0.24 * fadeEnv).clamp(0.0, 0.32));
+    canvas.drawCircle(center, innerR, _ringPaint);
+
+    // Calm drifting monochrome starlight dust (no harsh speed needles)
+    const count = 42;
+    for (int i = 0; i < count; i++) {
+      final angle = (i / count) * 6.283185 + (i % 5) * 0.17;
+      final baseR = 36.0 + (i * 23) % (maxR * 0.85);
+      final r = (baseR + ease * (18.0 + (i % 4) * 6.0)).clamp(0.0, maxR);
+      final x = center.dx + _cos(angle) * r;
+      final y = center.dy + _sin(angle) * r;
+      final dotSize = (i % 4 == 0) ? 1.5 : 0.9;
+      final alpha = ((0.16 + (i % 5) * 0.08) * fadeEnv).clamp(0.0, 0.55);
+      _dotPaint.color = starColor.withValues(alpha: alpha);
+      canvas.drawCircle(Offset(x, y), dotSize, _dotPaint);
+    }
+  }
+
+  static double _cos(double a) => _trig(a + 1.5707963);
+  static double _sin(double a) => _trig(a);
+  static double _trig(double x) {
+    const pi2 = 6.2831853;
+    x %= pi2;
+    if (x > 3.1415926) x -= pi2;
+    if (x < -3.1415926) x += pi2;
+    final x2 = x * x;
+    return x * (1.0 - x2 / 6.0 + (x2 * x2) / 120.0);
+  }
+
+  @override
+  bool shouldRepaint(covariant IntroWarpStarsPainter old) =>
+      old.progress != progress;
+}
+
+/// Isolates high-frequency traffic stats from rebuilding [IndexedStack] children.
+class _CosmicShellBackdrop extends ConsumerWidget {
+  final Widget child;
+  const _CosmicShellBackdrop({required this.child});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final status = ref.watch(vpnStatusProvider).valueOrNull ??
+        const VpnStatusDto(state: VpnConnectionState.disconnected);
+    final stats =
+        ref.watch(trafficStatsProvider).valueOrNull ?? const TrafficStatsDto();
+
+    return CosmicManaStage(
+      state: status.state,
+      throughputBps: stats.rxBps + stats.txBps,
+      child: child,
+    );
+  }
+}
+
+/// Smooth velvet glide + depth scale transition for IndexedStack tabs.
+class _TabMotionSlot extends StatelessWidget {
+  final bool active;
+  final Widget child;
+  const _TabMotionSlot({required this.active, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final slideDur = FrierenMotion.resolve(context, FrierenMotion.morph);
+    final fadeDur = FrierenMotion.resolve(context, FrierenMotion.standard);
+    return IgnorePointer(
+      ignoring: !active,
+      child: AnimatedSlide(
+        offset: active ? Offset.zero : const Offset(0, 0.014),
+        duration: slideDur,
+        curve: FrierenMotion.easeInOutMorph,
+        child: AnimatedOpacity(
+          opacity: active ? 1.0 : 0.0,
+          duration: fadeDur,
+          curve: FrierenMotion.easeOutCrisp,
+          child: AnimatedScale(
+            scale: active ? 1.0 : 0.985,
+            duration: slideDur,
+            curve: FrierenMotion.easeOutCrisp,
+            child: child,
+          ),
+        ),
+      ),
     );
   }
 }

@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../app/l10n/app_strings.dart';
 import '../../../app/theme/frieren_theme.dart';
+import '../../../app/widgets/motion_primitives.dart';
 import '../../../core_bridge/dto/models.dart';
 
 /// Unified header action bar for subscription profiles across Home & Subscriptions screens:
@@ -35,43 +36,52 @@ class SubscriptionHeaderActions extends StatelessWidget {
     final sStr = AppStrings.of(context);
     final hasTg = sub.supportUrl != null && sub.supportUrl!.trim().isNotEmpty;
     final hasWeb = sub.webPageUrl != null && sub.webPageUrl!.trim().isNotEmpty;
-    const btnConstraints = BoxConstraints(minWidth: 30, minHeight: 30);
+    Widget compactBtn({
+      required String tooltip,
+      required VoidCallback? onTap,
+      required Widget icon,
+    }) {
+      return Tooltip(
+        message: tooltip,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            focusColor: Colors.transparent,
+            onTap: onTap,
+            child: SizedBox(
+              width: 26,
+              height: 26,
+              child: Center(child: icon),
+            ),
+          ),
+        ),
+      );
+    }
 
     final buttons = <Widget>[
       if (hasTg)
-        IconButton(
+        compactBtn(
           tooltip: 'Telegram',
-          iconSize: iconSize,
-          padding: EdgeInsets.zero,
-          constraints: btnConstraints,
-          visualDensity: VisualDensity.compact,
-          onPressed: () => launchUrl(
+          onTap: () => launchUrl(
             Uri.parse(sub.supportUrl!.trim()),
             mode: LaunchMode.externalApplication,
           ),
-          icon: Icon(Icons.telegram, color: tokens.mutedText),
+          icon: Icon(Icons.telegram, size: iconSize, color: tokens.mutedText),
         ),
       if (hasWeb)
-        IconButton(
+        compactBtn(
           tooltip: sStr.isEn ? 'Website' : 'Сайт',
-          iconSize: iconSize,
-          padding: EdgeInsets.zero,
-          constraints: btnConstraints,
-          visualDensity: VisualDensity.compact,
-          onPressed: () => launchUrl(
+          onTap: () => launchUrl(
             Uri.parse(sub.webPageUrl!.trim()),
             mode: LaunchMode.externalApplication,
           ),
-          icon: Icon(Icons.public_rounded, color: tokens.mutedText),
+          icon: Icon(Icons.public_rounded, size: iconSize, color: tokens.mutedText),
         ),
       if (onPing != null || isPinging)
-        IconButton(
+        compactBtn(
           tooltip: sStr.isEn ? 'Ping subscription' : 'Пинговать подписку',
-          iconSize: iconSize,
-          padding: EdgeInsets.zero,
-          constraints: btnConstraints,
-          visualDensity: VisualDensity.compact,
-          onPressed: isPinging ? null : onPing,
+          onTap: isPinging ? null : onPing,
           icon: isPinging
               ? SizedBox(
                   width: iconSize - 3,
@@ -81,7 +91,7 @@ class SubscriptionHeaderActions extends StatelessWidget {
                     color: tokens.manaViolet,
                   ),
                 )
-              : Icon(Icons.speed_rounded, color: tokens.mutedText),
+              : Icon(Icons.speed_rounded, size: iconSize, color: tokens.mutedText),
         ),
       if (onRefresh != null || isRefreshing)
         AnimatedRefreshIconButton(
@@ -90,7 +100,6 @@ class SubscriptionHeaderActions extends StatelessWidget {
           onPressed: onRefresh,
           tokens: tokens,
           iconSize: iconSize,
-          constraints: btnConstraints,
         ),
       SubscriptionActionsMenu(
         sub: sub,
@@ -105,7 +114,7 @@ class SubscriptionHeaderActions extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         for (var i = 0; i < buttons.length; i++) ...[
-          if (i > 0) const SizedBox(width: 4),
+          if (i > 0) const SizedBox(width: 2),
           buttons[i],
         ],
       ],
@@ -172,20 +181,30 @@ class _AnimatedRefreshIconButtonState extends State<AnimatedRefreshIconButton>
 
   @override
   Widget build(BuildContext context) {
-    return IconButton(
-      tooltip: widget.tooltip,
-      iconSize: widget.iconSize,
-      padding: EdgeInsets.zero,
-      constraints: widget.constraints,
-      visualDensity: VisualDensity.compact,
-      onPressed: widget.isRefreshing ? null : widget.onPressed,
-      icon: RotationTransition(
-        turns: _ctrl,
-        child: Icon(
-          Icons.refresh_rounded,
-          color: widget.isRefreshing
-              ? widget.tokens.manaViolet
-              : widget.tokens.mutedText,
+    return Tooltip(
+      message: widget.tooltip,
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          focusColor: Colors.transparent,
+          onTap: widget.isRefreshing ? null : widget.onPressed,
+          child: SizedBox(
+            width: 26,
+            height: 26,
+            child: Center(
+              child: RotationTransition(
+                turns: _ctrl,
+                child: Icon(
+                  Icons.refresh_rounded,
+                  size: widget.iconSize,
+                  color: widget.isRefreshing
+                      ? widget.tokens.manaViolet
+                      : widget.tokens.mutedText,
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -216,148 +235,119 @@ class SubscriptionActionsMenu extends StatelessWidget {
     final hasTg = sub.supportUrl != null && sub.supportUrl!.trim().isNotEmpty;
     final hasWeb = sub.webPageUrl != null && sub.webPageUrl!.trim().isNotEmpty;
 
-    return PopupMenuButton<String>(
-      tooltip: '',
-      icon: Icon(Icons.more_vert_rounded, size: iconSize, color: tokens.mutedText),
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-      offset: const Offset(0, 28),
-      onSelected: (value) async {
-        switch (value) {
-          case 'copy':
-            if (hasUrl) {
-              await Clipboard.setData(ClipboardData(text: sub.url!.trim()));
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(sStr.subLinkCopied)),
-                );
-              }
-            }
-            break;
-          case 'refresh':
-            onRefresh?.call();
-            break;
-          case 'telegram':
-            if (hasTg) {
-              await launchUrl(
-                Uri.parse(sub.supportUrl!.trim()),
-                mode: LaunchMode.externalApplication,
-              );
-            }
-            break;
-          case 'website':
-            if (hasWeb) {
-              await launchUrl(
-                Uri.parse(sub.webPageUrl!.trim()),
-                mode: LaunchMode.externalApplication,
-              );
-            }
-            break;
-          case 'delete':
-            final confirmed = await showDialog<bool>(
-              context: context,
-              builder: (ctx) => AlertDialog(
-                title: Text(sStr.deleteSubConfirmTitle),
-                content: Text(sStr.deleteSubConfirmBody(sub.title)),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, false),
-                    child: Text(sStr.cancel),
+    return Builder(
+      builder: (btnCtx) => Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          focusColor: Colors.transparent,
+          onTap: () async {
+            final value = await showFrierenMenu<String>(
+              context: btnCtx,
+              minWidth: 185,
+              items: [
+                if (hasUrl)
+                  FrierenMenuItem<String>(
+                    value: 'copy',
+                    icon: Icons.copy_rounded,
+                    label: sStr.copySubLink,
                   ),
-                  FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: tokens.mimicCrimson,
-                      foregroundColor: Colors.white,
-                    ),
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: Text(sStr.deleteWord),
+                if (onRefresh != null)
+                  FrierenMenuItem<String>(
+                    value: 'refresh',
+                    icon: Icons.refresh_rounded,
+                    label: sStr.refreshSub,
                   ),
-                ],
-              ),
+                if (hasTg)
+                  const FrierenMenuItem<String>(
+                    value: 'telegram',
+                    icon: Icons.telegram,
+                    label: 'Telegram',
+                  ),
+                if (hasWeb)
+                  FrierenMenuItem<String>(
+                    value: 'website',
+                    icon: Icons.public_rounded,
+                    label: sStr.isEn ? 'Website' : 'Сайт',
+                  ),
+                const FrierenMenuItem.divider(),
+                FrierenMenuItem<String>(
+                  value: 'delete',
+                  icon: Icons.delete_outline_rounded,
+                  label: sStr.deleteSub,
+                  color: tokens.mimicCrimson,
+                ),
+              ],
             );
-            if (confirmed == true) {
-              await onDelete();
+            if (!context.mounted || value == null) return;
+            switch (value) {
+              case 'copy':
+                if (hasUrl) {
+                  await Clipboard.setData(ClipboardData(text: sub.url!.trim()));
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(sStr.subLinkCopied)),
+                    );
+                  }
+                }
+                break;
+              case 'refresh':
+                onRefresh?.call();
+                break;
+              case 'telegram':
+                if (hasTg) {
+                  await launchUrl(
+                    Uri.parse(sub.supportUrl!.trim()),
+                    mode: LaunchMode.externalApplication,
+                  );
+                }
+                break;
+              case 'website':
+                if (hasWeb) {
+                  await launchUrl(
+                    Uri.parse(sub.webPageUrl!.trim()),
+                    mode: LaunchMode.externalApplication,
+                  );
+                }
+                break;
+              case 'delete':
+                final confirmed = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: Text(sStr.deleteSubConfirmTitle),
+                    content: Text(sStr.deleteSubConfirmBody(sub.title)),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: Text(sStr.cancel),
+                      ),
+                      FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: tokens.mimicCrimson,
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: Text(sStr.deleteWord),
+                      ),
+                    ],
+                  ),
+                );
+                if (confirmed == true) {
+                  await onDelete();
+                }
+                break;
             }
-            break;
-        }
-      },
-      itemBuilder: (context) => [
-        if (hasUrl)
-          PopupMenuItem<String>(
-            value: 'copy',
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.copy_rounded, size: 15, color: tokens.mutedText),
-                const SizedBox(width: 9),
-                Text(sStr.copySubLink, style: const TextStyle(fontSize: 12.5)),
-              ],
+          },
+          child: SizedBox(
+            width: 26,
+            height: 26,
+            child: Center(
+              child: Icon(Icons.more_vert_rounded,
+                  size: iconSize, color: tokens.mutedText),
             ),
-          ),
-        if (onRefresh != null)
-          PopupMenuItem<String>(
-            value: 'refresh',
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.refresh_rounded, size: 15, color: tokens.mutedText),
-                const SizedBox(width: 9),
-                Text(sStr.refreshSub, style: const TextStyle(fontSize: 12.5)),
-              ],
-            ),
-          ),
-        if (hasTg)
-          PopupMenuItem<String>(
-            value: 'telegram',
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.telegram, size: 15, color: tokens.mutedText),
-                const SizedBox(width: 9),
-                const Text('Telegram', style: TextStyle(fontSize: 12.5)),
-              ],
-            ),
-          ),
-        if (hasWeb)
-          PopupMenuItem<String>(
-            value: 'website',
-            height: 36,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.public_rounded, size: 15, color: tokens.mutedText),
-                const SizedBox(width: 9),
-                Text(sStr.isEn ? 'Website' : 'Сайт',
-                    style: const TextStyle(fontSize: 12.5)),
-              ],
-            ),
-          ),
-        const PopupMenuDivider(height: 8),
-        PopupMenuItem<String>(
-          value: 'delete',
-          height: 36,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.delete_outline_rounded,
-                  size: 15, color: tokens.mimicCrimson),
-              const SizedBox(width: 9),
-              Text(
-                sStr.deleteSub,
-                style: TextStyle(fontSize: 12.5, color: tokens.mimicCrimson),
-              ),
-            ],
           ),
         ),
-      ],
+      ),
     );
   }
 }

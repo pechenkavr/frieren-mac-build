@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../app/l10n/app_strings.dart';
 import '../../app/providers.dart';
 import '../../app/theme/frieren_theme.dart';
+import '../../app/widgets/motion_primitives.dart';
 
 class PromoItem {
   final String id;
@@ -232,20 +233,38 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
               icon: Icon(Icons.public_rounded, size: 16, color: tokens.mutedText),
             ),
             const SizedBox(width: 6),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              onPressed: () => launchUrl(
+            MotionPressScale(
+              pressedScale: 0.94,
+              onTap: () => launchUrl(
                 Uri.parse(telegramBotUrl),
                 mode: LaunchMode.externalApplication,
               ),
-              icon: const Icon(Icons.telegram, size: 15),
-              label: Text(
-                sStr.isEn ? 'Get VPN' : 'Оформить',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                decoration: BoxDecoration(
+                  color: tokens.manaViolet,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.telegram,
+                      size: 15,
+                      color: Theme.of(context).colorScheme.onPrimary,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      sStr.isEn ? 'Get VPN' : 'Оформить',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Theme.of(context).colorScheme.onPrimary,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ],

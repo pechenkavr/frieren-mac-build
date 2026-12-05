@@ -4,13 +4,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:frieren_vpn/app/l10n/app_strings.dart';
 import 'package:frieren_vpn/app/providers.dart';
 import 'package:frieren_vpn/app/theme/frieren_theme.dart';
+import 'package:frieren_vpn/app/widgets/cosmic_backdrop.dart';
 import 'package:frieren_vpn/app/widgets/country_flag.dart';
+import 'package:frieren_vpn/app/widgets/motion_primitives.dart';
 import 'package:frieren_vpn/app/widgets/process_banner.dart';
 import 'package:frieren_vpn/core_bridge/dto/models.dart';
 import 'package:frieren_vpn/core_bridge/stub_backend.dart';
+import 'package:frieren_vpn/features/diagnostics/diagnostics_screen.dart';
 import 'package:frieren_vpn/features/home/widgets/frieren_mascot_card.dart';
 import 'package:frieren_vpn/features/promo/promo_service.dart';
 import 'package:frieren_vpn/features/settings/settings_screen.dart';
+import 'package:frieren_vpn/main.dart';
 
 class _FakeSettingsNotifier extends SettingsNotifier {
   _FakeSettingsNotifier(super.ref, AppSettingsModel initial) {
@@ -75,13 +79,11 @@ class _FakeSettingsNotifier extends SettingsNotifier {
 }
 
 void main() {
-  test('Light and Dark Frieren themes expose custom theme tokens', () {
-    final light = FrierenTheme.light();
+  test('Dark OLED Frieren theme exposes custom monochrome tokens', () {
     final dark = FrierenTheme.dark();
 
-    expect(light.brightness, Brightness.light);
     expect(dark.brightness, Brightness.dark);
-    expect(light.extension<FrierenThemeTokens>(), isNotNull);
+    expect(dark.scaffoldBackgroundColor, const Color(0xFF000000));
     expect(dark.extension<FrierenThemeTokens>(), isNotNull);
   });
 
@@ -93,13 +95,13 @@ void main() {
     expect(en.routingWarningTitle, 'Advanced Users Only');
   });
 
-  testWidgets('FrierenMascotHero renders state captions in Light and Dark themes',
+  testWidgets('FrierenMascotHero renders state captions in Dark OLED theme',
       (tester) async {
     await tester.pumpWidget(
       FrierenLocaleScope(
         lang: 'ru',
         child: MaterialApp(
-          theme: FrierenTheme.light(),
+          theme: FrierenTheme.dark(),
           darkTheme: FrierenTheme.dark(),
           themeMode: ThemeMode.dark,
           home: const Scaffold(
@@ -260,5 +262,173 @@ void main() {
     expect(find.text('NL'), findsNothing);
     expect(find.byType(CustomPaint), findsAtLeastNWidgets(4));
     expect(find.byIcon(Icons.public_rounded), findsOneWidget);
+  });
+
+  testWidgets('ManaShieldReactor transitions cleanly through disconnected/connecting/connected',
+      (tester) async {
+    Widget buildReactor(VpnConnectionState state) {
+      return MaterialApp(
+        theme: FrierenTheme.dark(),
+        home: Scaffold(
+          body: Center(
+            child: ManaShieldReactor(
+              state: state,
+              onPressed: () {},
+            ),
+          ),
+        ),
+      );
+    }
+
+    await tester.pumpWidget(buildReactor(VpnConnectionState.disconnected));
+    expect(find.byIcon(Icons.power_settings_new_rounded), findsOneWidget);
+
+    await tester.pumpWidget(buildReactor(VpnConnectionState.connecting));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    await tester.pumpWidget(buildReactor(VpnConnectionState.connected));
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(find.byIcon(Icons.shield_rounded), findsOneWidget);
+  });
+
+  testWidgets('DiagnosticsScreen switches between Stats and Logs via MotionSegmentedBar',
+      (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          backendProvider.overrideWithValue(StubVpnBackend()),
+        ],
+        child: FrierenLocaleScope(
+          lang: 'ru',
+          child: MaterialApp(
+            theme: FrierenTheme.dark(),
+            home: const Scaffold(body: DiagnosticsScreen()),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Статистика'), findsOneWidget);
+    expect(find.text('Логи'), findsOneWidget);
+    expect(find.text('Время подключения'), findsOneWidget);
+
+    await tester.tap(find.text('Логи'));
+    await tester.pumpAndSettle();
+    expect(find.text('Журнал событий пуст'), findsOneWidget);
+  });
+
+  testWidgets('CosmicManaStage and CosmicTrafficWave render and advance frames cleanly',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: FrierenTheme.dark(),
+        home: const Scaffold(
+          body: CosmicManaStage(
+            state: VpnConnectionState.connected,
+            throughputBps: 1024 * 512,
+            child: CosmicTrafficWave(
+              rxBps: 1024 * 512,
+              txBps: 1024 * 64,
+              rxColor: Color(0xFF22F0B0),
+              txColor: Color(0xFF809BFF),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byType(CosmicManaStage), findsOneWidget);
+    expect(find.byType(CosmicTrafficWave), findsOneWidget);
+  });
+
+  testWidgets('SolairScrubberDock, LiveRoutePipeline and RadialTelemetryRing render and animate',
+      (tester) async {
+    int selected = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: FrierenTheme.dark(),
+        home: StatefulBuilder(
+          builder: (context, setState) => Scaffold(
+            body: Column(
+              children: const [
+                RadialTelemetryRing(
+                  progress: 0.78,
+                  centerValue: '78%',
+                  label: 'PROXY',
+                  color: Color(0xFF22F0B0),
+                ),
+                LiveRoutePipeline(
+                  state: VpnConnectionState.connected,
+                  serverLabel: 'USA #1',
+                  modeLabel: 'TUN',
+                ),
+              ],
+            ),
+            bottomNavigationBar: SolairScrubberDock(
+              items: const [
+                (Icons.shield_outlined, Icons.shield_rounded, 'Главная'),
+                (Icons.dns_outlined, Icons.dns_rounded, 'Подписки'),
+              ],
+              selectedIndex: selected,
+              onSelect: (i) => setState(() => selected = i),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.pump(const Duration(milliseconds: 220));
+    expect(find.text('78%'), findsOneWidget);
+    expect(find.text('USA #1'), findsOneWidget);
+    await tester.tap(find.text('Подписки'));
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(selected, 1);
+  });
+
+  testWidgets('LaunchStarburstOverlay fills viewport and IntroWarpStarsPainter paints safely at small sizes',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: FrierenTheme.dark(),
+        home: Stack(
+          children: const [
+            SizedBox(width: 800, height: 600),
+            LaunchStarburstOverlay(),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    final overlaySize = tester.getSize(find.byType(LaunchStarburstOverlay));
+    expect(overlaySize.width, 800);
+    expect(overlaySize.height, 600);
+
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.text('FrierenVPN'), findsOneWidget);
+
+    for (int i = 0; i < 7; i++) {
+      await tester.pump(const Duration(milliseconds: 450));
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: FrierenTheme.dark(),
+        home: const Center(
+          child: SizedBox(
+            width: 232,
+            height: 59,
+            child: CustomPaint(
+              painter: IntroWarpStarsPainter(
+                progress: 0.42,
+                starColor: Colors.white,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
   });
 }

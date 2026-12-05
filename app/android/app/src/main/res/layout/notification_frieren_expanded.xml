@@ -52,13 +52,13 @@
                     android:layout_height="wrap_content"
                     android:layout_marginStart="6dp"
                     android:background="@drawable/bg_frieren_status_chip"
-                    android:paddingLeft="7dp"
+                    android:paddingLeft="8dp"
                     android:paddingTop="1dp"
-                    android:paddingRight="7dp"
+                    android:paddingRight="8dp"
                     android:paddingBottom="1dp"
                     android:text="TUN"
-                    android:textColor="@color/frieren_mana_violet"
-                    android:textSize="10sp"
+                    android:textColor="@color/frieren_notif_text_primary"
+                    android:textSize="9.5sp"
                     android:textStyle="bold" />
 
                 <Chronometer
@@ -85,7 +85,7 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Single-line clean speed & traffic text (no boxes) -->
+    <!-- Single-line clean monochrome speed & traffic text -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -100,7 +100,7 @@
             android:fontFamily="monospace"
             android:maxLines="1"
             android:text="↓ 0 B/s"
-            android:textColor="@color/frieren_shield_teal"
+            android:textColor="@color/frieren_notif_text_primary"
             android:textSize="12sp"
             android:textStyle="bold" />
 
@@ -118,7 +118,7 @@
             android:fontFamily="monospace"
             android:maxLines="1"
             android:text="↑ 0 B/s"
-            android:textColor="@color/frieren_mana_violet"
+            android:textColor="@color/frieren_notif_text_muted"
             android:textSize="12sp"
             android:textStyle="bold" />
 
@@ -190,7 +190,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:background="@drawable/bg_frieren_status_chip"
+            android:background="@drawable/bg_frieren_notif_pill"
             android:clickable="true"
             android:ellipsize="end"
             android:focusable="true"
@@ -201,7 +201,7 @@
             android:paddingRight="6dp"
             android:paddingBottom="7dp"
             android:text="Открыть"
-            android:textColor="@color/frieren_mana_violet"
+            android:textColor="@color/frieren_notif_text_primary"
             android:textSize="11.5sp"
             android:textStyle="bold" />
     </LinearLayout>

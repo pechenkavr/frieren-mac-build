@@ -393,16 +393,25 @@ class FrierenVpnService : VpnService(), CoreCallback {
             pendingFlags
         )
 
-        val accentColor = when (currentState) {
-            "connected" -> 0xFF4ADE9A.toInt()
-            "error" -> 0xFFF16B79.toInt()
-            else -> 0xFFF5B763.toInt()
+        val monoPrimary = getColor(R.color.frieren_mana_violet)
+        val liveSage = getColor(R.color.frieren_shield_teal)
+        val champagne = getColor(R.color.frieren_staff_gold)
+        val crimson = getColor(R.color.frieren_mimic_crimson)
+
+        val stateAccentColor = when (currentState) {
+            "connected" -> liveSage
+            "error" -> crimson
+            else -> champagne
+        }
+        val avatarRingColor = when (currentState) {
+            "error" -> crimson
+            else -> monoPrimary
         }
 
         val stateLabel = when (currentState) {
             "connected" -> if (isEn) "Connected • Protection active" else "Подключено • Защита активна"
-            "connecting" -> if (isEn) "Casting mana..." else "Подключение маны..."
-            "error" -> if (isEn) "Mimic error" else "Ошибка подключения"
+            "connecting" -> if (isEn) "Connecting..." else "Подключение..."
+            "error" -> if (isEn) "Connection error" else "Ошибка подключения"
             else -> if (isEn) "Disconnected" else "Отключено"
         }
 
@@ -410,14 +419,14 @@ class FrierenVpnService : VpnService(), CoreCallback {
         val upSpeedStr = "${fmtBytes(lastTxBps)}/s"
         val totalTrafficStr = "${if (isEn) "Total" else "Всего"}: ${fmtBytes(lastRxTotal + lastTxTotal)}"
 
-        val avatarBmp = getStyledAvatar(accentColor)
+        val avatarBmp = getStyledAvatar(avatarRingColor)
         val runningTimer = currentState == "connected" && connectedElapsedBase > 0L
 
         val compact = RemoteViews(packageName, R.layout.notification_frieren_compact).apply {
             setImageViewBitmap(R.id.iv_avatar, avatarBmp)
             setTextViewText(R.id.tv_server, currentServerName)
             setTextViewText(R.id.tv_status_badge, currentModeLabel)
-            setTextColor(R.id.tv_status_badge, accentColor)
+            setTextColor(R.id.tv_status_badge, monoPrimary)
             setTextViewText(
                 R.id.tv_speed_compact,
                 if (currentState == "connected") "↓ $downSpeedStr  •  ↑ $upSpeedStr" else stateLabel
@@ -438,7 +447,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
             setImageViewBitmap(R.id.iv_avatar_big, avatarBmp)
             setTextViewText(R.id.tv_server_big, currentServerName)
             setTextViewText(R.id.tv_state_sub, stateLabel)
-            setTextColor(R.id.tv_state_sub, accentColor)
+            setTextColor(R.id.tv_state_sub, stateAccentColor)
             setTextViewText(R.id.tv_mode_chip, currentModeLabel)
             if (runningTimer) {
                 setViewVisibility(R.id.ch_timer_big, View.VISIBLE)
@@ -474,7 +483,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
             .setContentTitle("FrierenVPN • $currentServerName")
             .setContentText("$stateLabel • ↓ $downSpeedStr ↑ $upSpeedStr")
             .setSmallIcon(R.drawable.ic_frieren_tile)
-            .setColor(0xFF7B93FF.toInt())
+            .setColor(monoPrimary)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -515,11 +524,12 @@ class FrierenVpnService : VpnService(), CoreCallback {
         paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
         canvas.drawBitmap(scaled, Rect(0, 0, sizePx, sizePx), rect, paint)
 
-        // Subtle Frieren status border ring
+        // Subtle minimalist Frieren hairline frame
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 5f
+            strokeWidth = 3f
             color = accentColor
+            alpha = 185
         }
         val insetRect = RectF(2.5f, 2.5f, sizePx - 2.5f, sizePx - 2.5f)
         canvas.drawRoundRect(insetRect, radius - 2f, radius - 2f, borderPaint)

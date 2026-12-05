@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/l10n/app_strings.dart';
 import '../../app/providers.dart';
+import '../../app/theme/frieren_motion.dart';
 import '../../app/theme/frieren_theme.dart';
 import '../../core_bridge/dto/models.dart';
 
@@ -38,8 +39,8 @@ class _LogsScreenState extends ConsumerState<LogsScreen> {
       if (animate) {
         _pageController.animateToPage(
           clamped,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
+          duration: FrierenMotion.resolve(context, FrierenMotion.standard),
+          curve: FrierenMotion.easeInOutMorph,
         );
       } else {
         _pageController.jumpToPage(clamped);
@@ -134,13 +135,19 @@ class _LogsScreenState extends ConsumerState<LogsScreen> {
                         ),
                         Expanded(
                           child: Center(
-                            child: Text(
-                              '${tabLabels[_tabIndex]}  (${_tabIndex + 1}/${_tabKeys.length})',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
+                            child: AnimatedSwitcher(
+                              duration: FrierenMotion.resolve(
+                                  context, FrierenMotion.fast),
+                              switchInCurve: FrierenMotion.easeOutCrisp,
+                              child: Text(
+                                '${tabLabels[_tabIndex]}  (${_tabIndex + 1}/${_tabKeys.length})',
+                                key: ValueKey(_tabIndex),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
                               ),
                             ),
                           ),

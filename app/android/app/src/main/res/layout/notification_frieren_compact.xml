@@ -46,13 +46,13 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
                 android:background="@drawable/bg_frieren_status_chip"
-                android:paddingLeft="7dp"
+                android:paddingLeft="8dp"
                 android:paddingTop="1dp"
-                android:paddingRight="7dp"
+                android:paddingRight="8dp"
                 android:paddingBottom="1dp"
                 android:text="TUN"
-                android:textColor="@color/frieren_shield_teal"
-                android:textSize="10sp"
+                android:textColor="@color/frieren_notif_text_primary"
+                android:textSize="9.5sp"
                 android:textStyle="bold" />
 
             <Chronometer

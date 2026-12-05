@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="frieren_mana_violet">#6F87FF</color>
-    <color name="frieren_shield_teal">#12B886</color>
-    <color name="frieren_staff_gold">#D8963A</color>
-    <color name="frieren_mimic_crimson">#DF4C5A</color>
-    <color name="frieren_notif_card_bg">#F3F5F8</color>
-    <color name="frieren_notif_card_border">#DDE2EC</color>
-    <color name="frieren_notif_chip_bg">#E6EBF5</color>
-    <color name="frieren_notif_text_primary">#14171F</color>
-    <color name="frieren_notif_text_muted">#596377</color>
+    <color name="frieren_mana_violet">#111115</color>
+    <color name="frieren_shield_teal">#228B56</color>
+    <color name="frieren_staff_gold">#7D6F5B</color>
+    <color name="frieren_mimic_crimson">#C62828</color>
+    <color name="frieren_notif_card_bg">#F5F5F7</color>
+    <color name="frieren_notif_card_border">#D4D4DC</color>
+    <color name="frieren_notif_chip_bg">#E8E8EE</color>
+    <color name="frieren_notif_text_primary">#111115</color>
+    <color name="frieren_notif_text_muted">#5A5A66</color>
 </resources>

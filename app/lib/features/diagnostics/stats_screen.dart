@@ -5,7 +5,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/l10n/app_strings.dart';
 import '../../app/providers.dart';
+import '../../app/theme/frieren_motion.dart';
 import '../../app/theme/frieren_theme.dart';
+import '../../app/widgets/cosmic_backdrop.dart';
+import '../../app/widgets/motion_primitives.dart';
 import '../../core_bridge/dto/models.dart';
 
 class StatsScreen extends ConsumerStatefulWidget {
@@ -86,41 +89,178 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
         ? _fmtTime(DateTime.fromMillisecondsSinceEpoch(status.connectedAt! * 1000))
         : '—';
 
+    final proxyTotal = stats.rxTotal + stats.txTotal;
+    final directTotal = stats.directRxTotal + stats.directTxTotal;
+    final allTotal = proxyTotal + directTotal;
+    final proxyShare = allTotal > 0 ? (proxyTotal / allTotal).clamp(0.0, 1.0) : 0.0;
+    final proxyPct = (proxyShare * 100).round();
+
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
       children: [
-        _Label(sStr.statsServerSection, tokens),
-        _CardGroup(tokens: tokens, children: [
-          _StatRow(sStr.statsStartTime, startStr, tokens),
-          _StatRow(sStr.statsConnectionTime, _fmtDur(_elapsed), tokens),
-          _StatRow(
-            sStr.statsLocalPorts,
-            status.socksPort != null
-                ? 'SOCKS :${status.socksPort} • HTTP :${status.httpPort}'
-                : '—',
-            tokens,
+        // 1. Hero Radial Telemetry & Session Overview
+        ChoreographedSlideIn(
+          order: 0,
+          child: SpotlightPerspectiveCard(
+            accentGlow: tokens.shieldTeal,
+            borderColor: status.state == VpnConnectionState.connected
+                ? tokens.shieldTeal.withValues(alpha: 0.45)
+                : tokens.cardBorder,
+            child: Row(
+              children: [
+                RadialTelemetryRing(
+                  progress: proxyShare,
+                  centerValue: '$proxyPct%',
+                  label: 'PROXY',
+                  color: tokens.shieldTeal,
+                  size: 108,
+                ),
+                const SizedBox(width: 18),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        sStr.statsConnectionTime,
+                        style: TextStyle(fontSize: 11.5, color: tokens.mutedText),
+                      ),
+                      const SizedBox(height: 2),
+                      KineticRollText(
+                        value: _fmtDur(_elapsed),
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 22,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: -0.5,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      _StatMiniRow(
+                          sStr.statsStartTime, startStr, tokens.mutedText),
+                      const SizedBox(height: 4),
+                      _StatMiniRow(
+                        sStr.statsLocalPorts,
+                        status.socksPort != null
+                            ? 'SOCKS :${status.socksPort} • HTTP :${status.httpPort}'
+                            : '—',
+                        tokens.mutedText,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
-        ]),
-        const SizedBox(height: 16),
-        _Label(sStr.statsProxyThroughput, tokens),
-        _CardGroup(tokens: tokens, children: [
-          _StatRow(sStr.statsDownload, '${_fmtBytes(stats.rxBps)}/s', tokens),
-          _StatRow(sStr.statsUpload, '${_fmtBytes(stats.txBps)}/s', tokens),
-        ]),
-        const SizedBox(height: 16),
-        _Label(sStr.statsProxyUsage, tokens),
-        _CardGroup(tokens: tokens, children: [
-          _StatRow(sStr.statsDownload, _fmtBytes(stats.rxTotal), tokens),
-          _StatRow(sStr.statsUpload, _fmtBytes(stats.txTotal), tokens),
-        ]),
-        const SizedBox(height: 16),
-        _Label(sStr.statsDirectUsage, tokens),
-        _CardGroup(tokens: tokens, children: [
-          _StatRow(
-              sStr.statsDirectDownload, _fmtBytes(stats.directRxTotal), tokens),
-          _StatRow(
-              sStr.statsDirectUpload, _fmtBytes(stats.directTxTotal), tokens),
-        ]),
+        ),
+        const SizedBox(height: 12),
+
+        // 2. Live Oscilloscope Throughput Card
+        ChoreographedSlideIn(
+          order: 1,
+          child: SpotlightPerspectiveCard(
+            accentGlow: tokens.manaViolet,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  sStr.statsProxyThroughput,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: tokens.mutedText,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(sStr.statsDownload,
+                              style: TextStyle(
+                                  fontSize: 11, color: tokens.mutedText)),
+                          KineticRollText(
+                            value: '${_fmtBytes(stats.rxBps)}/s',
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(sStr.statsUpload,
+                              style: TextStyle(
+                                  fontSize: 11, color: tokens.mutedText)),
+                          KineticRollText(
+                            value: '${_fmtBytes(stats.txBps)}/s',
+                            style: const TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFFB4B4C0),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                CosmicTrafficWave(
+                  rxBps: stats.rxBps,
+                  txBps: stats.txBps,
+                  rxColor: Colors.white,
+                  txColor: tokens.mutedText,
+                  height: 54,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // 3. Proxy vs Direct Volume Bars
+        ChoreographedSlideIn(
+          order: 2,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _UsageCard(
+                  title: sStr.statsProxyUsage,
+                  downLabel: sStr.statsDownload,
+                  downVal: _fmtBytes(stats.rxTotal),
+                  upLabel: sStr.statsUpload,
+                  upVal: _fmtBytes(stats.txTotal),
+                  ratio: allTotal > 0 ? proxyTotal / allTotal : 0.0,
+                  accent: tokens.shieldTeal,
+                  tokens: tokens,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _UsageCard(
+                  title: sStr.statsDirectUsage,
+                  downLabel: sStr.statsDirectDownload,
+                  downVal: _fmtBytes(stats.directRxTotal),
+                  upLabel: sStr.statsDirectUpload,
+                  upVal: _fmtBytes(stats.directTxTotal),
+                  ratio: allTotal > 0 ? directTotal / allTotal : 0.0,
+                  accent: tokens.staffGold,
+                  tokens: tokens,
+                ),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -141,66 +281,95 @@ class _StatsScreenState extends ConsumerState<StatsScreen> {
   }
 }
 
-class _Label extends StatelessWidget {
-  final String text;
-  final FrierenThemeTokens tokens;
-  const _Label(this.text, this.tokens);
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(left: 4, bottom: 6),
-      child: Text(
-        text,
-        style: TextStyle(
-            fontSize: 12, fontWeight: FontWeight.w600, color: tokens.mutedText),
-      ),
-    );
-  }
-}
-
-class _CardGroup extends StatelessWidget {
-  final FrierenThemeTokens tokens;
-  final List<Widget> children;
-  const _CardGroup({required this.tokens, required this.children});
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          for (var i = 0; i < children.length; i++) ...[
-            children[i],
-            if (i < children.length - 1)
-              Divider(height: 1, color: tokens.cardBorder),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _StatRow extends StatelessWidget {
+class _StatMiniRow extends StatelessWidget {
   final String label;
   final String value;
-  final FrierenThemeTokens tokens;
-
-  const _StatRow(this.label, this.value, this.tokens);
+  final Color muted;
+  const _StatMiniRow(this.label, this.value, this.muted);
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      dense: true,
-      title: Text(label, style: const TextStyle(fontSize: 13)),
-      trailing: Text(
-        value,
-        style: TextStyle(
-          fontFamily: 'monospace',
-          fontSize: 12,
-          color: tokens.mutedText,
-          fontWeight: FontWeight.w600,
+    return Row(
+      children: [
+        Text('$label: ', style: TextStyle(fontSize: 11.5, color: muted)),
+        Flexible(
+          child: Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontFamily: 'monospace',
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
         ),
+      ],
+    );
+  }
+}
+
+class _UsageCard extends StatelessWidget {
+  final String title;
+  final String downLabel;
+  final String downVal;
+  final String upLabel;
+  final String upVal;
+  final double ratio;
+  final Color accent;
+  final FrierenThemeTokens tokens;
+
+  const _UsageCard({
+    required this.title,
+    required this.downLabel,
+    required this.downVal,
+    required this.upLabel,
+    required this.upVal,
+    required this.ratio,
+    required this.accent,
+    required this.tokens,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dur = FrierenMotion.resolve(context, FrierenMotion.morph);
+    return SpotlightPerspectiveCard(
+      accentGlow: accent,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: tokens.mutedText,
+            ),
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(99),
+            child: Container(
+              height: 4,
+              width: double.infinity,
+              color: tokens.subtleSurface,
+              alignment: Alignment.centerLeft,
+              child: AnimatedFractionallySizedBox(
+                duration: dur,
+                curve: FrierenMotion.easeOutExpo,
+                widthFactor: ratio.clamp(0.04, 1.0),
+                child: Container(color: accent),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          _StatMiniRow(downLabel, downVal, tokens.mutedText),
+          const SizedBox(height: 4),
+          _StatMiniRow(upLabel, upVal, tokens.mutedText),
+        ],
       ),
     );
   }

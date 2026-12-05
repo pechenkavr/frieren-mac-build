@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/l10n/app_strings.dart';
 import '../../app/providers.dart';
 import '../../app/theme/frieren_theme.dart';
+import '../../app/widgets/motion_primitives.dart';
 import '../../core_bridge/dto/models.dart';
 
 class RoutingScreen extends ConsumerStatefulWidget {
@@ -28,6 +29,7 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
   Set<String> _selectedAppIds = {};
   String _appSearch = '';
   bool _loadingApps = false;
+  bool _appsLoaded = false;
 
   @override
   void initState() {
@@ -36,16 +38,29 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
       length: 2,
       vsync: this,
       initialIndex: widget.initialTab.clamp(0, 1),
-    );
+    )..addListener(() {
+        if (mounted && !_tabs.indexIsChanging) {
+          if (_tabs.index == 1 && !_appsLoaded) {
+            _loadApps();
+          }
+          setState(() {});
+        }
+      });
     _loadRouting();
-    _loadApps();
+    if (_tabs.index == 1) {
+      _loadApps();
+    }
   }
 
   @override
   void didUpdateWidget(covariant RoutingScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialTab != widget.initialTab) {
-      _tabs.animateTo(widget.initialTab.clamp(0, 1));
+      final target = widget.initialTab.clamp(0, 1);
+      _tabs.animateTo(target);
+      if (target == 1 && !_appsLoaded) {
+        _loadApps();
+      }
     }
   }
 
@@ -85,6 +100,7 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
         setState(() {
           _installedApps = apps;
           _selectedAppIds = selected.toSet();
+          _appsLoaded = true;
         });
       }
     } finally {
@@ -162,27 +178,46 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              DropdownButtonFormField<String>(
-                initialValue: ruleType,
-                borderRadius: BorderRadius.circular(12),
-                dropdownColor: Theme.of(ctx).cardColor,
-                decoration: InputDecoration(labelText: s.isEn ? 'Type' : 'Тип'),
-                items: [
-                  DropdownMenuItem(
-                      value: 'domain_suffix',
-                      child: Text(s.isEn ? 'Domain (suffix)' : 'Домен (суффикс)')),
-                  DropdownMenuItem(
-                      value: 'domain',
-                      child: Text(s.isEn ? 'Exact domain' : 'Точный домен')),
-                  DropdownMenuItem(
-                      value: 'domain_keyword',
-                      child: Text(s.isEn ? 'Keyword' : 'Ключевое слово')),
-                  const DropdownMenuItem(value: 'ip_cidr', child: Text('IP / CIDR')),
-                  const DropdownMenuItem(
-                      value: 'geosite', child: Text('GeoSite (category-ru)')),
-                  const DropdownMenuItem(value: 'geoip', child: Text('GeoIP (ru)')),
-                ],
-                onChanged: (v) => setDlg(() => ruleType = v ?? 'domain_suffix'),
+              Builder(
+                builder: (fieldCtx) {
+                  final typeOptions = [
+                    ('domain_suffix', s.isEn ? 'Domain (suffix)' : 'Домен (суффикс)'),
+                    ('domain', s.isEn ? 'Exact domain' : 'Точный домен'),
+                    ('domain_keyword', s.isEn ? 'Keyword' : 'Ключевое слово'),
+                    ('ip_cidr', 'IP / CIDR'),
+                    ('geosite', 'GeoSite (category-ru)'),
+                    ('geoip', 'GeoIP (ru)'),
+                  ];
+                  final curLabel = typeOptions
+                      .firstWhere((e) => e.$1 == ruleType, orElse: () => typeOptions.first)
+                      .$2;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    focusColor: Colors.transparent,
+                    onTap: () async {
+                      final picked = await showFrierenMenu<String>(
+                        context: fieldCtx,
+                        minWidth: 210,
+                        items: [
+                          for (final opt in typeOptions)
+                            FrierenMenuItem<String>(
+                              value: opt.$1,
+                              label: opt.$2,
+                              selected: opt.$1 == ruleType,
+                            ),
+                        ],
+                      );
+                      if (picked != null) setDlg(() => ruleType = picked);
+                    },
+                    child: InputDecorator(
+                      decoration: InputDecoration(
+                        labelText: s.isEn ? 'Type' : 'Тип',
+                        suffixIcon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+                      ),
+                      child: Text(curLabel, style: const TextStyle(fontSize: 13.5)),
+                    ),
+                  );
+                },
               ),
               const SizedBox(height: 10),
               TextField(
@@ -193,18 +228,43 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
                 ),
               ),
               const SizedBox(height: 10),
-              DropdownButtonFormField<String>(
-                initialValue: action,
-                borderRadius: BorderRadius.circular(12),
-                dropdownColor: Theme.of(ctx).cardColor,
-                decoration: InputDecoration(labelText: s.isEn ? 'Action' : 'Действие'),
-                items: [
-                  DropdownMenuItem(value: 'direct', child: Text('Direct')),
-                  DropdownMenuItem(value: 'proxy', child: Text('Proxy (VPN)')),
-                  DropdownMenuItem(
-                      value: 'block', child: Text(s.isEn ? 'Block' : 'Блокировать')),
-                ],
-                onChanged: (v) => setDlg(() => action = v ?? 'direct'),
+              Builder(
+                builder: (fieldCtx) {
+                  final actionOptions = [
+                    ('direct', 'Direct'),
+                    ('proxy', 'Proxy (VPN)'),
+                    ('block', s.isEn ? 'Block' : 'Блокировать'),
+                  ];
+                  final curLabel = actionOptions
+                      .firstWhere((e) => e.$1 == action, orElse: () => actionOptions.first)
+                      .$2;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    focusColor: Colors.transparent,
+                    onTap: () async {
+                      final picked = await showFrierenMenu<String>(
+                        context: fieldCtx,
+                        minWidth: 180,
+                        items: [
+                          for (final opt in actionOptions)
+                            FrierenMenuItem<String>(
+                              value: opt.$1,
+                              label: opt.$2,
+                              selected: opt.$1 == action,
+                            ),
+                        ],
+                      );
+                      if (picked != null) setDlg(() => action = picked);
+                    },
+                    child: InputDecorator(
+                      decoration: InputDecoration(
+                        labelText: s.isEn ? 'Action' : 'Действие',
+                        suffixIcon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+                      ),
+                      child: Text(curLabel, style: const TextStyle(fontSize: 13.5)),
+                    ),
+                  );
+                },
               ),
             ],
           ),
@@ -233,18 +293,31 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
 
     return Column(
       children: [
-        TabBar(
-          controller: _tabs,
-          tabs: [
-            Tab(
-              icon: const Icon(Icons.alt_route_rounded),
-              text: s.isEn ? 'Network Rules' : 'Правила сети',
+        Container(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: tokens.cardBorder)),
+          ),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: MotionSegmentedBar(
+                labels: [
+                  s.isEn ? 'Network Rules' : 'Правила сети',
+                  s.isEn ? 'Apps (Per-App)' : 'Приложения (Per-App)',
+                ],
+                icons: const [
+                  Icons.alt_route_rounded,
+                  Icons.apps_rounded,
+                ],
+                selectedIndex: _tabs.index,
+                onChanged: (idx) {
+                  _tabs.animateTo(idx);
+                  setState(() {});
+                },
+              ),
             ),
-            Tab(
-              icon: const Icon(Icons.apps_rounded),
-              text: s.isEn ? 'Apps (Per-App)' : 'Приложения (Per-App)',
-            ),
-          ],
+          ),
         ),
         Expanded(
           child: TabBarView(

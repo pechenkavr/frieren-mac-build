@@ -35,12 +35,14 @@ class AppStrings {
   String get navSettings => isEn ? 'Settings' : 'Настройки';
   String get navStats => isEn ? 'Statistics' : 'Статистика';
   String get navLogs => isEn ? 'Logs' : 'Логи';
+  String get navMonitor => isEn ? 'Monitor' : 'Монитор';
 
   String get titleSubs => isEn ? 'Subscriptions & Servers' : 'Подписки и серверы';
   String get titleRouting => isEn ? 'Routing' : 'Маршрутизация';
   String get titleSettings => isEn ? 'Settings' : 'Настройки';
   String get titleStats => isEn ? 'Statistics' : 'Статистика';
   String get titleLogs => isEn ? 'Logs' : 'Логи';
+  String get titleMonitor => isEn ? 'Diagnostics & Monitor' : 'Монитор и логи';
 
   String get connected => isEn ? 'Connected' : 'Подключено';
   String get connecting => isEn ? 'Connecting...' : 'Подключение...';
@@ -168,6 +170,11 @@ class AppStrings {
       isEn ? 'Import subscription or key' : 'Импорт подписки или ключа';
   String get addSubDialogTitle =>
       isEn ? 'Add subscription or key' : 'Добавить подписку или ключ';
+  String get addSubscriptionShort =>
+      isEn ? 'Add subscription' : 'Добавить подписку';
+  String get importSubClipboardHint => isEn
+      ? 'Import subscription from clipboard'
+      : 'Добавить подписку из буфера обмена';
   String get importWord => isEn ? 'Import' : 'Импортировать';
   String get clipboardEmpty =>
       isEn ? 'Clipboard is empty' : 'Буфер обмена пуст';

@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../app/l10n/app_strings.dart';
 import '../../app/providers.dart';
 import '../../app/theme/frieren_theme.dart';
+import '../../app/widgets/motion_primitives.dart';
 import '../../core_bridge/dto/models.dart';
 
 class SettingsScreen extends ConsumerWidget {
@@ -57,18 +58,6 @@ class SettingsScreen extends ConsumerWidget {
                     DropdownMenuItem(value: 'en', child: Text('English')),
                   ],
                   onChanged: (v) => patch({'locale': v}),
-                ),
-                _DropdownRow<String>(
-                  title: sStr.theme,
-                  value: (s.themeMode == 'dark' || s.themeMode == 'light')
-                      ? s.themeMode
-                      : 'system',
-                  items: [
-                    DropdownMenuItem(value: 'system', child: Text(sStr.themeSystem)),
-                    DropdownMenuItem(value: 'dark', child: Text(sStr.themeDark)),
-                    DropdownMenuItem(value: 'light', child: Text(sStr.themeLight)),
-                  ],
-                  onChanged: (v) => patch({'theme_mode': v}),
                 ),
               ],
             ),
@@ -599,39 +588,68 @@ class _DropdownRow<T> extends StatelessWidget {
     required this.onChanged,
   });
 
+  String _extractLabel(Widget child) {
+    if (child is Text && child.data != null) return child.data!;
+    return '';
+  }
+
   @override
   Widget build(BuildContext context) {
     final tokens = Theme.of(context).extension<FrierenThemeTokens>()!;
+    final selectedItem =
+        items.where((it) => it.value == value).firstOrNull ?? items.firstOrNull;
+
     return ListTile(
       dense: true,
       title: Text(title),
-      trailing: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-        decoration: BoxDecoration(
-          color: tokens.subtleSurface,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: tokens.cardBorder),
-        ),
-        child: DropdownButtonHideUnderline(
-          child: DropdownButton<T>(
-            value: value,
-            isDense: true,
-            borderRadius: BorderRadius.circular(12),
-            dropdownColor: Theme.of(context).cardColor,
-            elevation: 4,
-            icon: Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 18,
-              color: tokens.mutedText,
-            ),
-            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                ),
-            items: items,
-            onChanged: (v) {
-              if (v != null) onChanged(v);
+      trailing: Builder(
+        builder: (btnCtx) => Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(11),
+            focusColor: Colors.transparent,
+            onTap: () async {
+              final picked = await showFrierenMenu<T>(
+                context: btnCtx,
+                items: [
+                  for (final item in items)
+                    if (item.value != null)
+                      FrierenMenuItem<T>(
+                        value: item.value as T,
+                        label: _extractLabel(item.child),
+                        selected: item.value == value,
+                      ),
+                ],
+              );
+              if (picked != null) onChanged(picked);
             },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: tokens.subtleSurface,
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DefaultTextStyle.merge(
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                    ),
+                    child: selectedItem?.child ?? const SizedBox.shrink(),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 17,
+                    color: tokens.mutedText,
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,8 +8,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/l10n/app_strings.dart';
 import '../../app/providers.dart';
+import '../../app/theme/frieren_motion.dart';
 import '../../app/theme/frieren_theme.dart';
+import '../../app/widgets/cosmic_backdrop.dart';
 import '../../app/widgets/country_flag.dart';
+import '../../app/widgets/motion_primitives.dart';
 import '../../core_bridge/dto/models.dart';
 import '../promo/promo_service.dart';
 import '../subscriptions/widgets/subscription_actions_menu.dart';
@@ -33,6 +37,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   bool _pinging = false;
   final Set<int> _refreshingSubIds = {};
   final Set<int> _pingingSubIds = {};
+  final Set<int> _collapsedSubIds = {};
   String _search = '';
   Timer? _sessionTimer;
   Duration _elapsed = Duration.zero;
@@ -279,9 +284,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SizedBox(
-          width: 370,
+          width: 400,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 12, 16),
+            padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
             child: leftPane,
           ),
         ),
@@ -319,70 +324,72 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         : status.state == VpnConnectionState.error
             ? tokens.mimicCrimson
             : tokens.manaViolet;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final dur = FrierenMotion.resolve(context, FrierenMotion.standard);
+    final glassFill = isDark
+        ? const Color(0xFF0E0E0E).withValues(alpha: 0.90)
+        : Colors.white.withValues(alpha: 0.92);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Connection Control Card
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
+        // 1. 3D Spotlight Cosmic Command Deck
+        ChoreographedSlideIn(
+          order: 0,
+          child: SpotlightPerspectiveCard(
+            borderRadius: BorderRadius.circular(20),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            accentGlow: powerColor,
+            backgroundGradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: isDark
+                  ? [
+                      powerColor.withValues(alpha: isConnected ? 0.14 : 0.05),
+                      const Color(0xFF050505).withValues(alpha: 0.88),
+                    ]
+                  : [
+                      powerColor.withValues(alpha: 0.06),
+                      Colors.white.withValues(alpha: 0.95),
+                    ],
+            ),
+            borderColor: isConnected
+                ? powerColor.withValues(alpha: isDark ? 0.68 : 0.45)
+                : status.state == VpnConnectionState.error
+                    ? tokens.mimicCrimson.withValues(alpha: 0.68)
+                    : tokens.cardBorder,
+            boxShadow: isConnected
+                ? [
+                    BoxShadow(
+                      color: powerColor.withValues(alpha: isDark ? 0.22 : 0.10),
+                      blurRadius: 34,
+                      offset: const Offset(0, 10),
+                    ),
+                  ]
+                : const [],
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: FrierenMascotHero(
-                        state: status.state,
-                        hasNodes: nodesCount > 0,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    InkWell(
-                      onTap: (_busy || isTransitioning) ? null : _onToggle,
-                      borderRadius: BorderRadius.circular(99),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 200),
-                        width: 54,
-                        height: 54,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: isConnected
-                              ? powerColor
-                              : tokens.subtleSurface,
-                          border: Border.all(
-                            color: powerColor,
-                            width: 2,
-                          ),
-                        ),
-                        child: (_busy || isTransitioning)
-                            ? Padding(
-                                padding: const EdgeInsets.all(14),
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.2,
-                                  color: isConnected ? Colors.white : powerColor,
-                                ),
-                              )
-                            : Icon(
-                                Icons.power_settings_new_rounded,
-                                size: 26,
-                                color: isConnected ? Colors.white : powerColor,
-                              ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                Divider(height: 1, color: tokens.cardBorder),
-                const SizedBox(height: 12),
-
-                // Active Node + Session Timer
-                InkWell(
-                  borderRadius: BorderRadius.circular(8),
+                // Top active server pill + rolling kinetic elapsed badge
+                MotionPressScale(
+                  pressedScale: 0.985,
                   onTap: widget.onOpenSubscriptions,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: AnimatedContainer(
+                    duration: dur,
+                    curve: FrierenMotion.easeOutCrisp,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 11, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xFF0E0E0E).withValues(alpha: 0.94)
+                          : tokens.subtleSurface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isConnected
+                            ? powerColor.withValues(alpha: 0.45)
+                            : tokens.cardBorder,
+                      ),
+                    ),
                     child: Row(
                       children: [
                         CountryFlagIcon(
@@ -402,7 +409,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                  fontWeight: FontWeight.w600,
+                                  fontWeight: FontWeight.w700,
                                   fontSize: 13,
                                 ),
                               ),
@@ -412,22 +419,48 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                     : '${activeNode.protocol.toUpperCase()} • ${activeNode.address}:${activeNode.port}',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 11, color: tokens.mutedText),
+                                style: TextStyle(
+                                    fontSize: 11, color: tokens.mutedText),
                               ),
                             ],
                           ),
                         ),
                         if (isConnected)
-                          Text(
-                            _formatDuration(_elapsed),
-                            style: TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: tokens.shieldTeal,
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: tokens.subtleSurface,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 5.5,
+                                  height: 5.5,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: tokens.livePulse,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                KineticRollText(
+                                  value: _formatDuration(_elapsed),
+                                  style: const TextStyle(
+                                    fontFamily: 'monospace',
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ],
                             ),
                           )
-                        else if (MediaQuery.of(context).size.width < 860)
+                        else
                           Icon(Icons.chevron_right_rounded,
                               size: 18, color: tokens.mutedText),
                       ],
@@ -435,20 +468,78 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   ),
                 ),
 
+                const SizedBox(height: 10),
+
+                // Focal Kinetic Centerpiece: Orbital Portal Reactor + Floating Frieren
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    ManaShieldReactor(
+                      state: status.state,
+                      busy: _busy,
+                      onPressed: _onToggle,
+                      size: 132,
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Center(
+                        child: FrierenMascotHero(
+                          state: status.state,
+                          hasNodes: nodesCount > 0,
+                          vertical: true,
+                          spriteSize: 72,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 8),
+
+                // Live Bezier node-flow pipeline (Device -> Mode -> Node -> Net)
+                LiveRoutePipeline(
+                  state: status.state,
+                  serverLabel: activeNode == null
+                      ? 'Node'
+                      : formatServerDisplayName(activeNode.name),
+                  modeLabel:
+                      (settings?.tunnelMode ?? 'tun') == 'system_proxy'
+                          ? 'Proxy'
+                          : 'TUN',
+                  isEn: sStr.isEn,
+                ),
+
+                if (Platform.isWindows) ...[
+                  const SizedBox(height: 8),
+                  MotionSegmentedBar(
+                    labels: const ['TUN', 'Proxy'],
+                    icons: const [Icons.lan_rounded, Icons.http_rounded],
+                    selectedIndex:
+                        (settings?.tunnelMode ?? 'tun') == 'system_proxy'
+                            ? 1
+                            : 0,
+                    onChanged: (idx) => ref
+                        .read(settingsProvider.notifier)
+                        .update({'tunnel_mode': idx == 1 ? 'system_proxy' : 'tun'}),
+                  ),
+                ],
+
                 if (status.state == VpnConnectionState.error &&
                     status.errorMessage != null) ...[
                   const SizedBox(height: 12),
                   Container(
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
-                      color: tokens.mimicCrimson.withValues(alpha: 0.10),
-                      borderRadius: BorderRadius.circular(8),
+                      color: tokens.mimicCrimson.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                          color: tokens.mimicCrimson.withValues(alpha: 0.35)),
+                          color: tokens.mimicCrimson.withValues(alpha: 0.55)),
                     ),
                     child: Text(
                       status.errorMessage!,
-                      style: TextStyle(fontSize: 11, color: tokens.mimicCrimson),
+                      style:
+                          TextStyle(fontSize: 11, color: tokens.mimicCrimson),
                     ),
                   ),
                 ],
@@ -457,120 +548,191 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           ),
         ),
 
-        const SizedBox(height: 10),
+        const SizedBox(height: 9),
 
-        // Tunnel Mode (Windows) + Traffic Speed Row
-        if (Platform.isWindows) ...[
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(10),
-              child: Row(
-                children: [
-                  Text(
-                    sStr.modeLabel,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: tokens.mutedText,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: SegmentedButton<String>(
-                      style: ButtonStyle(
-                        visualDensity: VisualDensity.compact,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      segments: const [
-                        ButtonSegment(value: 'tun', label: Text('TUN')),
-                        ButtonSegment(value: 'system_proxy', label: Text('Proxy')),
-                      ],
-                      selected: {settings?.tunnelMode ?? 'tun'},
-                      onSelectionChanged: (sel) => ref
-                          .read(settingsProvider.notifier)
-                          .update({'tunnel_mode': sel.first}),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-        ],
-
-        // Speed Strip (isolated Consumer so 1s traffic ticks never rebuild the server list)
-        _SpeedMetricsStrip(tokens: tokens, sStr: sStr),
-
-        const SizedBox(height: 10),
-
-        // Quick Routing Card
-        Card(
-          child: ListTile(
-            dense: true,
-            leading: Icon(Icons.alt_route_rounded, size: 19, color: tokens.manaViolet),
-            title: Text(sStr.routingAndApps,
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-            subtitle: Text(
-              settings?.perAppMode == 'off'
-                  ? sStr.routingProfileOff
-                  : sStr.routingProfileMode(settings?.perAppMode ?? 'off'),
-              style: TextStyle(fontSize: 11, color: tokens.mutedText),
-            ),
-            trailing: const Icon(Icons.chevron_right_rounded, size: 18),
-            onTap: widget.onOpenRouting,
+        // 2. Live Oscilloscope Telemetry Strip
+        ChoreographedSlideIn(
+          order: 1,
+          child: _SpeedMetricsStrip(
+            tokens: tokens,
+            sStr: sStr,
+            glassFill: glassFill,
           ),
         ),
 
-        if (activeSub != null) ...[
-          const SizedBox(height: 10),
-          _ActiveSubSummaryCard(
-            sub: activeSub,
-            tokens: tokens,
-            isRefreshing: _refreshingSubIds.contains(activeSub.id),
-            isPinging: _pingingSubIds.contains(activeSub.id),
-            onRefresh: activeSub.url == null ? null : () => _refreshSub(activeSub),
-            onPing: () => _pingSub(activeSub),
-            onDelete: () => ref
-                .read(vpnControllerProvider)
-                .deleteSubscription(activeSub.id),
-          ),
-        ] else ...[
-          const SizedBox(height: 10),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    sStr.quickImport,
-                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+        const SizedBox(height: 9),
+
+        // 3. Slim Action Capsules (Routing + Quick Import or Subscription Summary)
+        ChoreographedSlideIn(
+          order: 2,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              MotionPressScale(
+                pressedScale: 0.985,
+                onTap: widget.onOpenRouting,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 14, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: glassFill,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: tokens.cardBorder),
                   ),
-                  const SizedBox(height: 8),
-                  Row(
+                  child: Row(
                     children: [
+                      Icon(Icons.alt_route_rounded,
+                          size: 19, color: tokens.manaViolet),
+                      const SizedBox(width: 12),
                       Expanded(
-                        child: FilledButton.icon(
-                          onPressed: _busy ? null : _pasteAndImport,
-                          icon: const Icon(Icons.content_paste_rounded, size: 16),
-                          label: Text(sStr.fromClipboard),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              sStr.routingAndApps,
+                              style: const TextStyle(
+                                  fontSize: 13, fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              settings?.perAppMode == 'off'
+                                  ? sStr.routingProfileOff
+                                  : sStr.routingProfileMode(
+                                      settings?.perAppMode ?? 'off'),
+                              style: TextStyle(
+                                  fontSize: 11, color: tokens.mutedText),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _busy ? null : _importFromDialog,
-                          icon: const Icon(Icons.link_rounded, size: 16),
-                          label: Text(sStr.enterUrl),
-                        ),
-                      ),
+                      Icon(Icons.chevron_right_rounded,
+                          size: 18, color: tokens.mutedText),
                     ],
                   ),
-                ],
+                ),
               ),
-            ),
+              const SizedBox(height: 9),
+              Container(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 9),
+                decoration: BoxDecoration(
+                  color: glassFill,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: tokens.cardBorder),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.playlist_add_rounded,
+                          size: 15,
+                          color: tokens.mutedText,
+                        ),
+                        const SizedBox(width: 7),
+                        Text(
+                          sStr.addSubscriptionShort,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 7),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: MotionPressScale(
+                            pressedScale: 0.96,
+                            onTap: _busy ? null : _pasteAndImport,
+                            child: Container(
+                              padding: EdgeInsets.symmetric(
+                                  vertical: activeSub == null ? 10 : 8),
+                              decoration: BoxDecoration(
+                                color: activeSub == null
+                                    ? tokens.manaViolet
+                                    : const Color(0xE0141414),
+                                borderRadius: BorderRadius.circular(11),
+                                border: activeSub == null
+                                    ? null
+                                    : Border.all(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.22),
+                                      ),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.content_paste_rounded,
+                                    size: 14,
+                                    color: activeSub == null
+                                        ? Theme.of(context)
+                                            .colorScheme
+                                            .onPrimary
+                                        : Colors.white,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    sStr.fromClipboard,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: activeSub == null
+                                          ? Theme.of(context)
+                                              .colorScheme
+                                              .onPrimary
+                                          : Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: MotionPressScale(
+                            pressedScale: 0.96,
+                            onTap: _busy ? null : _importFromDialog,
+                            child: Container(
+                              padding: EdgeInsets.symmetric(
+                                  vertical: activeSub == null ? 10 : 8),
+                              decoration: BoxDecoration(
+                                color: const Color(0xE0141414),
+                                borderRadius: BorderRadius.circular(11),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.22),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(Icons.link_rounded,
+                                      size: 14, color: tokens.manaViolet),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    sStr.enterUrl,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ],
     );
   }
@@ -603,9 +765,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   ) {
     final btnStyle = IconButton.styleFrom(
       foregroundColor: tokens.mutedText,
-      side: BorderSide(color: tokens.cardBorder),
+      backgroundColor: const Color(0xDC101010),
+      side: BorderSide(color: Colors.white.withValues(alpha: 0.24)),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(12),
       ),
     );
     return [
@@ -646,34 +809,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }) {
     return [
       for (final sub in subs) ...[
-        Padding(
-          padding: const EdgeInsets.only(bottom: 6, top: 4),
-          child: Row(
+        () {
+          final isCollapsed = _collapsedSubIds.contains(sub.id);
+          final subNodes =
+              filtered.where((x) => x.subscriptionId == sub.id).toList();
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
-                child: Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        sub.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '${filtered.where((n) => n.subscriptionId == sub.id).length} ${sStr.serversShort}',
-                      style: TextStyle(fontSize: 11, color: tokens.mutedText),
-                    ),
-                  ],
-                ),
-              ),
-              SubscriptionHeaderActions(
+              _ActiveSubSummaryCard(
                 sub: sub,
+                serverCount: subNodes.length,
+                isCollapsed: isCollapsed,
+                onToggleCollapse: () => setState(() {
+                  if (isCollapsed) {
+                    _collapsedSubIds.remove(sub.id);
+                  } else {
+                    _collapsedSubIds.add(sub.id);
+                  }
+                }),
                 tokens: tokens,
                 isRefreshing: _refreshingSubIds.contains(sub.id),
                 isPinging: _pingingSubIds.contains(sub.id),
@@ -681,67 +834,124 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 onRefresh: sub.url != null ? () => _refreshSub(sub) : null,
                 onDelete: () =>
                     ref.read(vpnControllerProvider).deleteSubscription(sub.id),
-                iconSize: 17,
+              ),
+              AnimatedSize(
+                duration: FrierenMotion.resolve(context, FrierenMotion.standard),
+                curve: FrierenMotion.easeInOutMorph,
+                alignment: Alignment.topCenter,
+                child: isCollapsed
+                    ? const SizedBox(height: 10)
+                    : Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (final entry in subNodes.asMap().entries) ...[
+                              () {
+                                final idx = entry.key;
+                                final n = entry.value;
+                                final isSel = n.id == activeNodeId;
+                                return ChoreographedSlideIn(
+                                  order: idx.clamp(0, 6),
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(bottom: 7),
+                                    child: MotionPressScale(
+                                      pressedScale: 0.985,
+                                      onTap: () =>
+                                          _selectAndMaybeSwitch(n, isConnected),
+                                      child: AnimatedContainer(
+                                        duration: FrierenMotion.resolve(
+                                            context, FrierenMotion.fast),
+                                        curve: FrierenMotion.easeOutCrisp,
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 12, vertical: 9),
+                                        decoration: BoxDecoration(
+                                          color: isSel
+                                              ? const Color(0xFF171717)
+                                              : const Color(0xFF0C0C0C)
+                                                  .withValues(alpha: 0.90),
+                                          borderRadius:
+                                              BorderRadius.circular(13),
+                                          border: Border.all(
+                                            color: isSel
+                                                ? Colors.white.withValues(
+                                                    alpha: isConnected
+                                                        ? 0.78
+                                                        : 0.45)
+                                                : tokens.cardBorder,
+                                            width: isSel ? 1.2 : 1.0,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          children: [
+                                            CountryFlagIcon(
+                                                countryCode: n.countryCode),
+                                            const SizedBox(width: 12),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    formatServerDisplayName(
+                                                        n.name),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 13,
+                                                      fontWeight: isSel
+                                                          ? FontWeight.w700
+                                                          : FontWeight.w500,
+                                                    ),
+                                                  ),
+                                                  Text(
+                                                    sub.hideSettings
+                                                        ? n.protocol
+                                                            .toUpperCase()
+                                                        : '${n.protocol.toUpperCase()} • ${n.address}:${n.port}',
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 11,
+                                                      color: tokens.mutedText,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                            if (n.lastPingMs != null)
+                                              _PingPill(
+                                                ms: n.lastPingMs!,
+                                                display: pingDisplay,
+                                              ),
+                                            if (isSel) ...[
+                                              const SizedBox(width: 8),
+                                              Icon(
+                                                Icons.check_circle_rounded,
+                                                size: 16,
+                                                color: isConnected
+                                                    ? tokens.livePulse
+                                                    : Colors.white,
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }(),
+                            ],
+                            const SizedBox(height: 6),
+                          ],
+                        ),
+                      ),
               ),
             ],
-          ),
-        ),
-        Card(
-          child: Column(
-            children: [
-              for (final n
-                  in filtered.where((x) => x.subscriptionId == sub.id)) ...[
-                ListTile(
-                  dense: true,
-                  selected: n.id == activeNodeId,
-                  selectedTileColor: tokens.manaViolet.withValues(alpha: 0.08),
-                  leading: CountryFlagIcon(countryCode: n.countryCode),
-                  title: Text(
-                    formatServerDisplayName(n.name),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: n.id == activeNodeId
-                          ? FontWeight.w700
-                          : FontWeight.w500,
-                    ),
-                  ),
-                  subtitle: Text(
-                    sub.hideSettings
-                        ? n.protocol.toUpperCase()
-                        : '${n.protocol.toUpperCase()} • ${n.address}:${n.port}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: tokens.mutedText,
-                    ),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (n.lastPingMs != null)
-                        _PingPill(ms: n.lastPingMs!, display: pingDisplay),
-                      if (n.id == activeNodeId) ...[
-                        const SizedBox(width: 8),
-                        Icon(
-                          Icons.check_circle_rounded,
-                          size: 17,
-                          color:
-                              isConnected ? tokens.shieldTeal : tokens.manaViolet,
-                        ),
-                      ],
-                    ],
-                  ),
-                  onTap: () => _selectAndMaybeSwitch(n, isConnected),
-                ),
-                Divider(height: 1, color: tokens.cardBorder),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
+          );
+        }(),
       ],
     ];
   }
@@ -770,16 +980,27 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             children: [
               Expanded(child: _buildSearchField(sStr)),
               const SizedBox(width: 8),
-              OutlinedButton.icon(
-                onPressed: _busy ? null : _pasteAndImport,
-                icon: const Icon(Icons.content_paste_rounded, size: 16),
-                label: Text(sStr.fromClipboard),
+              Tooltip(
+                message: sStr.importSubClipboardHint,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: const Color(0xDC101010),
+                    side: BorderSide(color: Colors.white.withValues(alpha: 0.26)),
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: _busy ? null : _pasteAndImport,
+                  icon: const Icon(Icons.content_paste_rounded, size: 16),
+                  label: Text(sStr.fromClipboard),
+                ),
               ),
               const SizedBox(width: 6),
-              FilledButton.icon(
-                onPressed: _busy ? null : _importFromDialog,
-                icon: const Icon(Icons.add_rounded, size: 16),
-                label: Text(sStr.add),
+              Tooltip(
+                message: sStr.addSubDialogTitle,
+                child: FilledButton.icon(
+                  onPressed: _busy ? null : _importFromDialog,
+                  icon: const Icon(Icons.add_rounded, size: 16),
+                  label: Text(sStr.add),
+                ),
               ),
               ..._buildPingAndFastestButtons(tokens, sStr, nodes),
             ],
@@ -797,26 +1018,24 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Image.asset(
-                            'assets/sprites/frieren_connected_throne.png',
-                            height: 190,
-                            cacheWidth: 380,
-                          ),
-                          const SizedBox(height: 12),
+                          const _LevitatingThroneHero(),
+                          const SizedBox(height: 16),
                           Text(
-                            sStr.noSubsAdded,
+                            sStr.noSubsAdded.toUpperCase(),
+                            textAlign: TextAlign.center,
                             style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.6,
                             ),
                           ),
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 6),
                           Text(
                             sStr.noSubsAddedHint,
                             textAlign: TextAlign.center,
-                            style: TextStyle(fontSize: 12, color: tokens.mutedText),
+                            style: TextStyle(fontSize: 12.5, color: tokens.mutedText),
                           ),
-                          const SizedBox(height: 18),
+                          const SizedBox(height: 20),
                           const NoSubscriptionPromoCard(),
                         ],
                       ),
@@ -843,6 +1062,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
 class _ActiveSubSummaryCard extends StatelessWidget {
   final SubscriptionModel sub;
+  final int serverCount;
+  final bool isCollapsed;
+  final VoidCallback onToggleCollapse;
   final FrierenThemeTokens tokens;
   final bool isRefreshing;
   final bool isPinging;
@@ -852,6 +1074,9 @@ class _ActiveSubSummaryCard extends StatelessWidget {
 
   const _ActiveSubSummaryCard({
     required this.sub,
+    required this.serverCount,
+    required this.isCollapsed,
+    required this.onToggleCollapse,
     required this.tokens,
     this.isRefreshing = false,
     this.isPinging = false,
@@ -869,55 +1094,92 @@ class _ActiveSubSummaryCard extends StatelessWidget {
         ? '${(sub.trafficTotal / (1024 * 1024 * 1024)).toStringAsFixed(1)} $gbUnit'
         : sStr.unlimited;
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    sub.title,
-                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
-                    overflow: TextOverflow.ellipsis,
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0E0E0E).withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: tokens.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: onToggleCollapse,
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: AnimatedRotation(
+                    turns: isCollapsed ? -0.25 : 0.0,
+                    duration: FrierenMotion.resolve(context, FrierenMotion.fast),
+                    curve: FrierenMotion.easeInOutMorph,
+                    child: Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 20,
+                      color: tokens.manaViolet,
+                    ),
                   ),
                 ),
-                SubscriptionHeaderActions(
-                  sub: sub,
-                  tokens: tokens,
-                  isRefreshing: isRefreshing,
-                  isPinging: isPinging,
-                  onPing: onPing,
-                  onRefresh: onRefresh,
-                  onDelete: onDelete,
-                  iconSize: 17,
+              ),
+              const SizedBox(width: 2),
+              Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: onToggleCollapse,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text(
+                      sub.title,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13.5,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ),
-              ],
-            ),
-            Text(
+              ),
+              const SizedBox(width: 4),
+              SubscriptionHeaderActions(
+                sub: sub,
+                tokens: tokens,
+                isRefreshing: isRefreshing,
+                isPinging: isPinging,
+                onPing: onPing,
+                onRefresh: onRefresh,
+                onDelete: onDelete,
+                iconSize: 16,
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 32, top: 2),
+            child: Text(
               '${sStr.trafficLabel} $usedGb $gbUnit / $totalStr',
               style: TextStyle(fontSize: 11, color: tokens.mutedText),
             ),
-            if (sub.announceText != null && sub.announceText!.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: tokens.subtleSurface,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: tokens.cardBorder),
-                ),
-                child: SelectableText(
-                  sub.announceText!,
-                  style: TextStyle(fontSize: 11, color: tokens.mutedText),
-                ),
+          ),
+          if (!isCollapsed &&
+              sub.announceText != null &&
+              sub.announceText!.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(9),
+              decoration: BoxDecoration(
+                color: tokens.subtleSurface,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: tokens.cardBorder),
               ),
-            ],
+              child: SelectableText(
+                sub.announceText!,
+                style: TextStyle(fontSize: 11, color: tokens.mutedText),
+              ),
+            ),
           ],
-        ),
+        ],
       ),
     );
   }
@@ -926,45 +1188,63 @@ class _ActiveSubSummaryCard extends StatelessWidget {
 class _SpeedMetricsStrip extends ConsumerWidget {
   final FrierenThemeTokens tokens;
   final AppStrings sStr;
+  final Color glassFill;
 
   const _SpeedMetricsStrip({
     required this.tokens,
     required this.sStr,
+    required this.glassFill,
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final stats =
         ref.watch(trafficStatsProvider).valueOrNull ?? const TrafficStatsDto();
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Row(
-          children: [
-            Expanded(
-              child: _MetricCell(
-                label: sStr.download,
-                speed: '${_formatBytes(stats.rxBps)}/s',
-                total: _formatBytes(stats.rxTotal),
-                color: tokens.shieldTeal,
-                muted: tokens.mutedText,
-                totalWord: sStr.total,
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+      decoration: BoxDecoration(
+        color: glassFill,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: tokens.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _MetricCell(
+                  label: sStr.download,
+                  speed: '${_formatBytes(stats.rxBps)}/s',
+                  total: _formatBytes(stats.rxTotal),
+                  color: Colors.white,
+                  muted: tokens.mutedText,
+                  totalWord: sStr.total,
+                ),
               ),
-            ),
-            Container(width: 1, height: 34, color: tokens.cardBorder),
-            const SizedBox(width: 14),
-            Expanded(
-              child: _MetricCell(
-                label: sStr.upload,
-                speed: '${_formatBytes(stats.txBps)}/s',
-                total: _formatBytes(stats.txTotal),
-                color: tokens.manaViolet,
-                muted: tokens.mutedText,
-                totalWord: sStr.total,
+              Container(width: 1, height: 32, color: tokens.cardBorder),
+              const SizedBox(width: 14),
+              Expanded(
+                child: _MetricCell(
+                  label: sStr.upload,
+                  speed: '${_formatBytes(stats.txBps)}/s',
+                  total: _formatBytes(stats.txTotal),
+                  color: const Color(0xFFB4B4C0),
+                  muted: tokens.mutedText,
+                  totalWord: sStr.total,
+                ),
               ),
-            ),
-          ],
-        ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          CosmicTrafficWave(
+            rxBps: stats.rxBps,
+            txBps: stats.txBps,
+            rxColor: Colors.white,
+            txColor: tokens.mutedText,
+            height: 30,
+          ),
+        ],
       ),
     );
   }
@@ -994,12 +1274,12 @@ class _MetricCell extends StatelessWidget {
       children: [
         Text(label, style: TextStyle(fontSize: 11, color: muted)),
         const SizedBox(height: 2),
-        Text(
-          speed,
+        KineticRollText(
+          value: speed,
           style: TextStyle(
             fontFamily: 'monospace',
-            fontWeight: FontWeight.w700,
-            fontSize: 14,
+            fontWeight: FontWeight.w800,
+            fontSize: 15,
             color: color,
           ),
         ),
@@ -1008,6 +1288,79 @@ class _MetricCell extends StatelessWidget {
           style: TextStyle(fontSize: 10, color: muted),
         ),
       ],
+    );
+  }
+}
+
+/// Subtle cosmic levitating Frieren throne sprite for the empty state.
+class _LevitatingThroneHero extends StatefulWidget {
+  const _LevitatingThroneHero();
+
+  @override
+  State<_LevitatingThroneHero> createState() => _LevitatingThroneHeroState();
+}
+
+class _LevitatingThroneHeroState extends State<_LevitatingThroneHero>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 3400),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = TickerMode.valuesOf(context).enabled &&
+        !MediaQuery.disableAnimationsOf(context);
+    if (active) {
+      if (!_ctrl.isAnimating) _ctrl.repeat();
+    } else {
+      _ctrl.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = Theme.of(context).extension<FrierenThemeTokens>()!;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _ctrl,
+        builder: (context, child) {
+          final dy = math.sin(_ctrl.value * math.pi * 2) * 7.0;
+          return Transform.translate(offset: Offset(0, dy), child: child);
+        },
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: RadialGradient(
+              colors: [
+                tokens.manaViolet.withValues(alpha: isDark ? 0.22 : 0.14),
+                tokens.staffGold.withValues(alpha: isDark ? 0.08 : 0.04),
+                Colors.transparent,
+              ],
+            ),
+          ),
+          child: Image.asset(
+            'assets/sprites/frieren_connected_throne.png',
+            height: 184,
+            cacheWidth: 380,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1023,7 +1376,7 @@ class _PingPill extends StatelessWidget {
     final color = ms <= 0
         ? tokens.mimicCrimson
         : ms < 150
-            ? tokens.shieldTeal
+            ? tokens.livePulse
             : tokens.staffGold;
     if (display == 'icon') {
       return Icon(
