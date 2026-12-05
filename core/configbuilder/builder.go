@@ -641,7 +641,7 @@ func buildRouting(r types.RoutingConfig) map[string]any {
 		"type":        "field",
 		"inboundTag":  []string{"socks-in", "http-in"},
 		"port":        "53",
-		"network":     "udp",
+		"network":     "tcp,udp",
 		"outboundTag": "dns-out",
 	})
 	// Local/private IP ranges always direct

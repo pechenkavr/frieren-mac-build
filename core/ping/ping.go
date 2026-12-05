@@ -49,7 +49,7 @@ func Batch(ctx context.Context, req types.PingBatchRequest) types.PingBatchResul
 		method = http.MethodHead
 	}
 
-	resolvedHosts := preResolveHosts(testURL, req.Nodes)
+	resolvedHosts := preResolveHosts(ctx, testURL, req.Nodes, req.DirectInterface)
 	xrayCfg, entries, err := configbuilder.LoadMultiOutboundPingConfig(req.Nodes, resolvedHosts, req.DirectInterface, req.AllowInsecure)
 	if err != nil {
 		runTCPBatch(ctx, req.Nodes, timeout, concurrency, req.DirectInterface, results)
@@ -179,8 +179,22 @@ func measureViaSharedCore(
 	return coldMs
 }
 
-func preResolveHosts(testURL string, nodes []types.NodeTarget) map[string][]string {
+func preResolveHosts(ctx context.Context, testURL string, nodes []types.NodeTarget, directIf string) map[string][]string {
 	hosts := map[string][]string{}
+	var resolver *net.Resolver
+	if currentProtector() != nil || directIf != "" {
+		d := newDirectDialer(3*time.Second, directIf)
+		resolver = &net.Resolver{
+			PreferGo: true,
+			Dial: func(dialCtx context.Context, network, address string) (net.Conn, error) {
+				target := address
+				if currentProtector() != nil {
+					target = "1.1.1.1:53"
+				}
+				return d.DialContext(dialCtx, network, target)
+			},
+		}
+	}
 	candidates := []string{}
 	if u, err := url.Parse(testURL); err == nil && u.Hostname() != "" {
 		candidates = append(candidates, u.Hostname())
@@ -203,7 +217,15 @@ func preResolveHosts(testURL string, nodes []types.NodeTarget) map[string][]stri
 		if net.ParseIP(h) != nil {
 			continue
 		}
-		ips, err := net.LookupIP(h)
+		var (
+			ips []net.IP
+			err error
+		)
+		if resolver != nil {
+			ips, err = resolver.LookupIP(ctx, "ip4", h)
+		} else {
+			ips, err = net.LookupIP(h)
+		}
 		if err != nil {
 			continue
 		}

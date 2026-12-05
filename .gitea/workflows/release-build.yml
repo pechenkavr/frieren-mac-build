@@ -27,7 +27,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version: "1.26"
 
       - name: Setup Android SDK & NDK
         uses: android-actions/setup-android@v3
@@ -57,10 +57,17 @@ jobs:
         working-directory: app
         run: |
           flutter pub get
+          mkdir -p /tmp/frieren_android_main
+          cp -r android/app/src/main/* /tmp/frieren_android_main/
           flutter create --org vpn.frieren --platforms=android .
+          rm -rf android/app/src/main/kotlin/vpn/frieren/frieren_vpn
+          cp -rf /tmp/frieren_android_main/* android/app/src/main/
+          rm -rf /tmp/frieren_android_main
           if [ -f android/app/build.gradle.kts ]; then
+            sed -i 's/vpn\.frieren\.frieren_vpn/vpn.frieren.app/g' android/app/build.gradle.kts
             grep -q "libfrierencore.aar" android/app/build.gradle.kts || printf '\ndependencies {\n    implementation(files("libs/libfrierencore.aar"))\n}\n' >> android/app/build.gradle.kts
           elif [ -f android/app/build.gradle ]; then
+            sed -i 's/vpn\.frieren\.frieren_vpn/vpn.frieren.app/g' android/app/build.gradle
             grep -q "libfrierencore.aar" android/app/build.gradle || printf '\ndependencies {\n    implementation files("libs/libfrierencore.aar")\n}\n' >> android/app/build.gradle
           fi
           flutter build apk --release
@@ -81,7 +88,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.23"
+          go-version: "1.26"
 
       - name: Build frieren-service.exe
         working-directory: core

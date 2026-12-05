@@ -83,6 +83,15 @@ func emitProgress(p types.DownloadProgress) {
 
 func ensureInit() *engine.Engine {
 	once.Do(func() {
+		protectFD := func(fd uintptr) {
+			cbMu.RLock()
+			cb := appCB
+			cbMu.RUnlock()
+			if cb != nil {
+				cb.ProtectSocket(int(fd))
+			}
+		}
+		ping.SetSocketProtector(protectFD)
 		_ = internet.RegisterDialerController(func(network, address string, conn syscall.RawConn) error {
 			cbMu.RLock()
 			cb := appCB
@@ -90,9 +99,7 @@ func ensureInit() *engine.Engine {
 			if cb == nil {
 				return nil
 			}
-			return conn.Control(func(fd uintptr) {
-				cb.ProtectSocket(int(fd))
-			})
+			return conn.Control(protectFD)
 		})
 		adapter := callbackAdapter{}
 		var bridge *tun.Bridge

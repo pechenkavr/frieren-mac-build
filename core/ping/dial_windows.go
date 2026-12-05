@@ -12,6 +12,11 @@ import (
 
 const ipUnicastIf = 31
 
+// SetSocketProtector is a no-op on Windows (bypass uses DirectInterface instead).
+func SetSocketProtector(fn func(fd uintptr)) {}
+
+func currentProtector() func(fd uintptr) { return nil }
+
 func newDirectDialer(timeout time.Duration, directIf string) net.Dialer {
 	d := net.Dialer{Timeout: timeout}
 	if directIf == "" {

@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -47,7 +48,16 @@ class FrierenVpnService : VpnService(), CoreCallback {
             ACTION_STOP -> stopTunnel()
             ACTION_START -> {
                 val raw = intent.getStringExtra(EXTRA_REQUEST_JSON) ?: return START_NOT_STICKY
-                startForeground(NOTIF_ID, buildNotification("Подключение маны..."))
+                val notif = buildNotification("Подключение маны...")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(
+                        NOTIF_ID,
+                        notif,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    )
+                } else {
+                    startForeground(NOTIF_ID, notif)
+                }
                 Thread { startTunnel(raw) }.start()
             }
         }
@@ -60,12 +70,19 @@ class FrierenVpnService : VpnService(), CoreCallback {
         val mode = perApp?.optString("mode", "off") ?: "off"
         val appIds = perApp?.optJSONArray("identifiers")
 
+        val ipv6Mode = req.optJSONObject("advanced")?.optString("ipv6_mode", "prefer_v4") ?: "prefer_v4"
+
         val builder = Builder()
             .setSession("FrierenVPN")
             .setMtu(1500)
             .addAddress("172.19.0.1", 30)
             .addRoute("0.0.0.0", 0)
             .addDnsServer("1.1.1.1")
+
+        if (ipv6Mode == "enable") {
+            builder.addAddress("fdfe:dcba:9876::1", 126)
+            builder.addRoute("::", 0)
+        }
 
         if (mode == "allow" && appIds != null && appIds.length() > 0) {
             for (i in 0 until appIds.length()) {
