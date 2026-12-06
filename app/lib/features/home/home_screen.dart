@@ -86,10 +86,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Future<void> _onToggle() async {
-    if (_busy) return;
+    final ctrl = ref.read(vpnControllerProvider);
+    final st = ref.read(vpnStatusProvider).valueOrNull?.state;
+    if (_busy) {
+      if (ctrl.isConnecting || st == VpnConnectionState.connecting) {
+        try {
+          await ctrl.disconnect();
+        } catch (_) {}
+      }
+      return;
+    }
     setState(() => _busy = true);
     try {
-      await ref.read(vpnControllerProvider).toggleConnection();
+      await ctrl.toggleConnection();
     } catch (_) {
     } finally {
       if (mounted) setState(() => _busy = false);

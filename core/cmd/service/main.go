@@ -27,6 +27,7 @@ func main() {
 	pingWorker := flag.Bool("ping", false, "run isolated batch ping worker reading JSON from stdin")
 	pipePath := flag.String("pipe", ipc.DefaultPipePath, "IPC pipe/socket path")
 	geoDir := flag.String("geodir", "", "path to directory containing geosite.dat and geoip.dat")
+	parentPid := flag.Int("parent-pid", 0, "optional UI parent PID; daemon exits cleanly if parent dies")
 	flag.Parse()
 
 	if *pingWorker {
@@ -53,14 +54,18 @@ func main() {
 		return
 	}
 
-	if err := runCoreDaemon(context.Background(), *pipePath, *geoDir); err != nil {
+	if err := runCoreDaemon(context.Background(), *pipePath, *geoDir, *parentPid); err != nil {
 		log.Fatalf("daemon error: %v", err)
 	}
 }
 
-func runCoreDaemon(parent context.Context, pipePath, geoDir string) error {
+func runCoreDaemon(parent context.Context, pipePath, geoDir string, parentPid int) error {
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Clean any leftover TUN routes or local system proxy from an earlier unclean crash.
+	tun.CleanupStalePlatformTun()
+	_ = sysproxy.DisableIfLocal()
 
 	var eng *engine.Engine
 	bridge := tun.NewBridge(func(level, source, msg string) {
@@ -71,9 +76,17 @@ func runCoreDaemon(parent context.Context, pipePath, geoDir string) error {
 	srv := ipc.NewServer(nil)
 	eng = engine.New(srv, bridge)
 	srv.SetEngine(eng)
+	srv.SetShutdownFunc(stop)
 
 	if geoDir != "" {
 		eng.SetGeoDir(geoDir)
+	}
+
+	if parentPid > 0 {
+		go watchParentProcess(ctx, parentPid, func() {
+			log.Printf("Parent PID %d exited; cleaning up VPN core", parentPid)
+			stop()
+		})
 	}
 
 	ln, err := ipc.Listen(pipePath)
@@ -84,7 +97,8 @@ func runCoreDaemon(parent context.Context, pipePath, geoDir string) error {
 
 	defer func() {
 		_ = eng.Stop()
-		_ = sysproxy.Disable()
+		tun.CleanupStalePlatformTun()
+		_ = sysproxy.DisableIfLocal()
 	}()
 
 	return srv.Serve(ctx, ln)

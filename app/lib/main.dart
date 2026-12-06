@@ -270,9 +270,17 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
       return;
     }
     if (key == 'exit') {
-      await ref.read(backendProvider).dispose();
-      await windowManager.setPreventClose(false);
-      await windowManager.close();
+      try {
+        await ref
+            .read(backendProvider)
+            .dispose()
+            .timeout(const Duration(seconds: 5), onTimeout: () {});
+      } catch (_) {}
+      try {
+        await windowManager.setPreventClose(false);
+        await windowManager.destroy();
+      } catch (_) {}
+      exit(0);
     }
   }
 

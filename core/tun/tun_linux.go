@@ -107,6 +107,10 @@ func cleanupPlatformTun(ifName string) {
 	}
 }
 
+func cleanupStalePlatformTun() {
+	cleanupPlatformTun("frieren0")
+}
+
 func waitForLinuxTun(ifName string, timeout time.Duration) (*net.Interface, error) {
 	deadline := time.Now().Add(timeout)
 	for {

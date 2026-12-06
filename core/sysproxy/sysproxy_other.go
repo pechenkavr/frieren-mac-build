@@ -11,3 +11,8 @@ func Enable(httpPort int) error {
 func Disable() error {
 	return nil
 }
+
+// DisableIfLocal is a no-op on Android.
+func DisableIfLocal() error {
+	return nil
+}

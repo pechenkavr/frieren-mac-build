@@ -33,3 +33,8 @@ func Disable() error {
 	}
 	return exec.Command("gsettings", "set", "org.gnome.system.proxy", "mode", "none").Run()
 }
+
+// DisableIfLocal restores GNOME proxy mode to none.
+func DisableIfLocal() error {
+	return Disable()
+}

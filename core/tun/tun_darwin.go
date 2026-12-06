@@ -109,6 +109,10 @@ func cleanupPlatformTun(ifName string) {
 	}
 }
 
+func cleanupStalePlatformTun() {
+	cleanupPlatformTun("")
+}
+
 func waitForDarwinUtun(hint string, timeout time.Duration) (string, error) {
 	deadline := time.Now().Add(timeout)
 	for {

@@ -66,7 +66,7 @@ class WindowsVpnBackend implements VpnBackend {
 
     _spawnedCore = await Process.start(
       exePath,
-      ['-console', '-geodir', _geoDir],
+      ['-console', '-geodir', _geoDir, '-parent-pid', '$pid'],
       workingDirectory: p.dirname(exePath),
       mode: ProcessStartMode.detached,
     );
@@ -188,7 +188,11 @@ class WindowsVpnBackend implements VpnBackend {
     }
   }
 
-  Future<dynamic> _call(String method, [Map<String, dynamic>? params]) async {
+  Future<dynamic> _call(
+    String method, [
+    Map<String, dynamic>? params,
+    Duration timeout = const Duration(seconds: 25),
+  ]) async {
     await _ensureServiceConnected();
     final sock = _socket;
     if (sock == null) {
@@ -208,7 +212,7 @@ class WindowsVpnBackend implements VpnBackend {
     sock.writeln(payload);
 
     return completer.future.timeout(
-      const Duration(seconds: 30),
+      timeout,
       onTimeout: () {
         _pending.remove(id);
         throw TimeoutException('RPC timeout: $method');
@@ -231,7 +235,8 @@ class WindowsVpnBackend implements VpnBackend {
 
   @override
   Future<VpnStatusDto> stop() async {
-    final res = await _call('vpn.stop') as Map<String, dynamic>;
+    final res = await _call('vpn.stop', null, const Duration(seconds: 6))
+        as Map<String, dynamic>;
     final dto = VpnStatusDto.fromJson(res);
     _stateCtrl.add(dto);
     _statsCtrl.add(const TrafficStatsDto());
@@ -411,12 +416,22 @@ class WindowsVpnBackend implements VpnBackend {
   @override
   Future<void> dispose() async {
     try {
-      if (_socket != null) await stop();
+      if (_socket != null) {
+        await _call('vpn.stop', null, const Duration(seconds: 3));
+      }
+    } catch (_) {}
+    try {
+      if (_socket != null) {
+        await _call('core.shutdown', null, const Duration(seconds: 2));
+      }
     } catch (_) {}
     await _sub?.cancel();
-    await _socket?.close();
+    try {
+      await _socket?.close();
+    } catch (_) {}
     _socket = null;
     _spawnedCore?.kill();
+    _spawnedCore = null;
     await _stateCtrl.close();
     await _statsCtrl.close();
     await _logCtrl.close();

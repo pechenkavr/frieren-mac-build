@@ -4,6 +4,7 @@ package sysproxy
 
 import (
 	"fmt"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/windows/registry"
@@ -55,6 +56,21 @@ func Disable() error {
 		return err
 	}
 	notifyWinINet()
+	return nil
+}
+
+// DisableIfLocal disables Windows system proxy only if it currently points to 127.0.0.1.
+func DisableIfLocal() error {
+	key, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.QUERY_VALUE)
+	if err != nil {
+		return err
+	}
+	enabled, _, errEn := key.GetIntegerValue("ProxyEnable")
+	srv, _, errSrv := key.GetStringValue("ProxyServer")
+	_ = key.Close()
+	if errEn == nil && enabled == 1 && errSrv == nil && strings.HasPrefix(strings.TrimSpace(srv), "127.0.0.1:") {
+		return Disable()
+	}
 	return nil
 }
 

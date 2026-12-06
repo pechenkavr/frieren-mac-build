@@ -53,9 +53,10 @@ type rpcNotification struct {
 // Server exposes Engine and utility methods over JSON-RPC 2.0 NDJSON connections
 // (Named Pipe on Windows, Unix socket on Linux/macOS).
 type Server struct {
-	eng     *engine.Engine
-	mu      sync.Mutex
-	clients map[*clientConn]struct{}
+	eng        *engine.Engine
+	mu         sync.Mutex
+	clients    map[*clientConn]struct{}
+	shutdownFn func()
 }
 
 type clientConn struct {
@@ -85,6 +86,11 @@ func NewServer(eng *engine.Engine) *Server {
 // SetEngine binds an Engine instance after Server construction.
 func (s *Server) SetEngine(eng *engine.Engine) {
 	s.eng = eng
+}
+
+// SetShutdownFunc registers a callback invoked on core.shutdown RPC.
+func (s *Server) SetShutdownFunc(fn func()) {
+	s.shutdownFn = fn
 }
 
 // OnState implements engine.Callbacks.
@@ -157,6 +163,9 @@ func (s *Server) handleClient(ctx context.Context, cc *clientConn) {
 		_ = cc.conn.Close()
 	}()
 
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
 	scanner := bufio.NewScanner(cc.conn)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
 	for scanner.Scan() {
@@ -172,8 +181,15 @@ func (s *Server) handleClient(ctx context.Context, cc *clientConn) {
 			})
 			continue
 		}
-		resp := s.dispatch(ctx, req)
-		_ = cc.writeJSON(resp)
+		wg.Add(1)
+		go func(r rpcRequest) {
+			defer wg.Done()
+			resp := s.dispatch(ctx, r)
+			_ = cc.writeJSON(resp)
+			if r.Method == "core.shutdown" && s.shutdownFn != nil {
+				s.shutdownFn()
+			}
+		}(req)
 	}
 	if err := scanner.Err(); err != nil && err != io.EOF {
 		s.eng.AppendLog("warn", "ipc", err.Error())
@@ -189,6 +205,13 @@ func (s *Server) dispatch(ctx context.Context, req rpcRequest) rpcResponse {
 	}
 
 	switch req.Method {
+	case "core.shutdown":
+		if s.eng != nil {
+			_ = s.eng.Stop()
+		}
+		_ = sysproxy.DisableIfLocal()
+		return ok(map[string]bool{"ok": true})
+
 	case "core.version":
 		geoDir := ""
 		if s.eng != nil {

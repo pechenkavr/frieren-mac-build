@@ -6,16 +6,21 @@ import (
 	"sync"
 
 	"frieren.vpn/core/types"
-	t2s "github.com/xjasonlyu/tun2socks/v2/engine"
 )
 
 // Bridge wires an OS TUN device (Android tunFd or Windows WinTUN adapter)
 // into Xray's local SOCKS5 inbound via tun2socks v2.
 type Bridge struct {
-	mu       sync.Mutex
-	running  bool
-	ifName   string
-	onLog    func(level, source, msg string)
+	mu      sync.Mutex
+	running bool
+	ifName  string
+	t2sInst *t2sInstance
+	onLog   func(level, source, msg string)
+}
+
+// CleanupStalePlatformTun removes leftover TUN routes from previous unclean exits.
+func CleanupStalePlatformTun() {
+	cleanupStalePlatformTun()
 }
 
 // NewBridge constructs a TUN bridge with an optional logger.
@@ -57,34 +62,26 @@ func (b *Bridge) Start(cfg types.StartRequest) error {
 		}
 	}
 
-	device := fmt.Sprintf("tun://%s", ifName)
-	if cfg.Tun.FD > 0 {
-		device = fmt.Sprintf("fd://%d", cfg.Tun.FD)
+	inst, err := startTun2Socks(ifName, cfg.Tun.FD, mtu, socksPort)
+	if err != nil {
+		return fmt.Errorf("start tun2socks: %w", err)
 	}
-
-	key := &t2s.Key{
-		Device:                   device,
-		Proxy:                    fmt.Sprintf("socks5://127.0.0.1:%d", socksPort),
-		MTU:                      mtu,
-		LogLevel:                 "error",
-		TCPModerateReceiveBuffer: true,
-		TCPSendBufferSize:        "4MB",
-		TCPReceiveBufferSize:     "4MB",
-	}
-
-	t2s.Insert(key)
-	t2s.Start()
 
 	if cfg.Tun.FD <= 0 {
 		if err := configurePlatformTun(ifName, cfg, b.onLog); err != nil {
-			t2s.Stop()
+			inst.Close()
 			return fmt.Errorf("configure platform TUN: %w", err)
 		}
 	}
 
 	b.ifName = ifName
+	b.t2sInst = inst
 	b.running = true
 	if b.onLog != nil {
+		device := fmt.Sprintf("tun://%s", ifName)
+		if cfg.Tun.FD > 0 {
+			device = fmt.Sprintf("fd://%d", cfg.Tun.FD)
+		}
 		b.onLog("info", "tun", fmt.Sprintf("tun2socks запущен (device=%s, mtu=%d, socks=127.0.0.1:%d)",
 			device, mtu, socksPort))
 	}
@@ -100,11 +97,14 @@ func (b *Bridge) Stop() error {
 }
 
 func (b *Bridge) stopLocked() {
-	if !b.running {
+	if !b.running && b.t2sInst == nil {
 		return
 	}
 	cleanupPlatformTun(b.ifName)
-	t2s.Stop()
+	if b.t2sInst != nil {
+		b.t2sInst.Close()
+		b.t2sInst = nil
+	}
 	b.running = false
 	if b.onLog != nil {
 		b.onLog("info", "tun", "tun2socks остановлен")

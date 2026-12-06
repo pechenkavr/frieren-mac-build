@@ -22,6 +22,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
 
+  if (command_line_arguments.empty()) {
+    HWND existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"FrierenVPN App");
+    if (existing != nullptr) {
+      ::ShowWindow(existing, SW_RESTORE);
+      ::ShowWindow(existing, SW_SHOW);
+      ::SetForegroundWindow(existing);
+      ::CoUninitialize();
+      return EXIT_SUCCESS;
+    }
+  }
+
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);

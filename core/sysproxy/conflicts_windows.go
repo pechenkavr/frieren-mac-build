@@ -7,6 +7,7 @@ import (
 	"net"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"frieren.vpn/core/types"
@@ -73,7 +74,9 @@ func DetectConflicts(frierenActive bool) types.ConflictReport {
 		}
 	}
 
-	if out, err := exec.Command("tasklist", "/FO", "CSV", "/NH").Output(); err == nil {
+	taskCmd := exec.Command("tasklist", "/FO", "CSV", "/NH")
+	taskCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if out, err := taskCmd.Output(); err == nil {
 		r := csv.NewReader(strings.NewReader(string(out)))
 		rows, _ := r.ReadAll()
 		seenProc := map[string]struct{}{}
@@ -124,7 +127,9 @@ func DetectConflicts(frierenActive bool) types.ConflictReport {
 func ResolveConflicts() error {
 	rep := DetectConflicts(false)
 	for _, proc := range rep.Processes {
-		_ = exec.Command("taskkill", "/F", "/IM", proc, "/T").Run()
+		killCmd := exec.Command("taskkill", "/F", "/IM", proc, "/T")
+		killCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		_ = killCmd.Run()
 	}
 	if rep.ProxyServer != "" {
 		_ = Disable()

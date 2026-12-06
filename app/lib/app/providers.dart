@@ -265,6 +265,10 @@ class VpnController {
   StreamSubscription<DownloadProgressDto>? _progressSub;
   StreamSubscription<VpnStatusDto>? _stateSub;
   bool _foregroundDownloadOwned = false;
+  bool _isConnecting = false;
+  bool _connectCancelledByUser = false;
+
+  bool get isConnecting => _isConnecting;
 
   VpnController(this._ref) {
     _progressSub = _backend.watchDownloadProgress().listen(_onDownloadProgress);
@@ -355,18 +359,29 @@ class VpnController {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
+  Future<void> disconnect() async {
+    if (_isConnecting) {
+      _connectCancelledByUser = true;
+    }
+    _banner.start('Отключаю VPN...');
+    try {
+      await _backend.stop();
+      _banner.complete('VPN отключён');
+    } catch (e) {
+      _banner.fail('Ошибка отключения: ${_cleanErr(e)}');
+      rethrow;
+    }
+  }
+
   Future<void> toggleConnection() async {
+    if (_isConnecting) {
+      await disconnect();
+      return;
+    }
     final status = await _backend.getStatus();
     if (status.state == VpnConnectionState.connected ||
         status.state == VpnConnectionState.connecting) {
-      _banner.start('Отключаю VPN...');
-      try {
-        await _backend.stop();
-        _banner.complete('VPN отключён');
-      } catch (e) {
-        _banner.fail('Ошибка отключения: ${_cleanErr(e)}');
-        rethrow;
-      }
+      await disconnect();
       return;
     }
     await connectSelected();
@@ -459,6 +474,9 @@ class VpnController {
       'active_node_id': node.id,
       'active_subscription_id': node.subscriptionId,
     });
+
+    _isConnecting = true;
+    _connectCancelledByUser = false;
 
     _banner.start(
       isAlreadyRunning
@@ -554,10 +572,19 @@ class VpnController {
       };
 
       await _backend.start(startReq);
-      _banner.complete('Подключено: ${node.name}');
+      if (!_connectCancelledByUser) {
+        _banner.complete('Подключено: ${node.name}');
+      }
     } catch (e) {
-      _banner.fail('Ошибка подключения: ${_cleanErr(e)}');
+      final msg = _cleanErr(e);
+      if (_connectCancelledByUser || msg.contains('отменено')) {
+        _banner.complete('VPN отключён');
+        return;
+      }
+      _banner.fail('Ошибка подключения: $msg');
       rethrow;
+    } finally {
+      _isConnecting = false;
     }
   }
 

@@ -14,3 +14,5 @@ func configurePlatformTun(ifName string, cfg types.StartRequest, onLog func(leve
 }
 
 func cleanupPlatformTun(ifName string) {}
+
+func cleanupStalePlatformTun() {}

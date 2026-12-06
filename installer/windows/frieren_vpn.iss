@@ -1,5 +1,5 @@
 ; InnoSetup script for FrierenVPN App Windows installer
-; Installs the Flutter app, frieren-service.exe, WinTUN driver, Windows Service, and URI handlers.
+; Installs the Flutter app, frieren-service.exe, WinTUN driver, and URI handlers.
 
 #ifndef MyAppVersion
   #define MyAppVersion "1.0.0-beta"
@@ -18,6 +18,8 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\..\app\assets\icons\app_icon.ico
+CloseApplications=yes
+CloseApplicationsFilter=*.exe
 
 [Files]
 Source: "..\..\app\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -41,10 +43,24 @@ Name: "{group}\FrierenVPN App"; Filename: "{app}\frieren_vpn.exe"
 Name: "{commondesktop}\FrierenVPN App"; Filename: "{app}\frieren_vpn.exe"
 
 [Run]
-Filename: "sc.exe"; Parameters: "create FrierenVpnService binPath= ""\""{app}\core\frieren-service.exe\"" -geodir \""{app}\geo\"""" start= auto DisplayName= ""FrierenVPN App Core Service"""; Flags: runhidden
-Filename: "sc.exe"; Parameters: "start FrierenVpnService"; Flags: runhidden
+Filename: "sc.exe"; Parameters: "stop FrierenVpnService"; Flags: runhidden
+Filename: "sc.exe"; Parameters: "delete FrierenVpnService"; Flags: runhidden
 Filename: "{app}\frieren_vpn.exe"; Description: "Запустить FrierenVPN App"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+Filename: "taskkill.exe"; Parameters: "/F /IM frieren_vpn.exe /T"; Flags: runhidden
+Filename: "taskkill.exe"; Parameters: "/F /IM frieren-service.exe /T"; Flags: runhidden
 Filename: "sc.exe"; Parameters: "stop FrierenVpnService"; Flags: runhidden
 Filename: "sc.exe"; Parameters: "delete FrierenVpnService"; Flags: runhidden
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  Exec('sc.exe', 'stop FrierenVpnService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('sc.exe', 'delete FrierenVpnService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM frieren-service.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM frieren_vpn.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := '';
+end;

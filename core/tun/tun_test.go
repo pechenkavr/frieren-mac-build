@@ -31,7 +31,7 @@ func TestCollectBypassTargetsDeduplicatesValidIPv4(t *testing.T) {
 	if seen["93.184.216.34"] != 1 {
 		t.Fatalf("expected outbound server IP in bypass targets, got: %v", got)
 	}
-	if seen["1.1.1.1"] != 1 || seen["77.88.8.8"] != 1 {
-		t.Fatalf("expected DNS IPs in bypass targets, got: %v", got)
+	if seen["1.1.1.1"] != 0 {
+		t.Fatalf("expected public DNS 1.1.1.1 NOT to bypass TUN, got: %v", got)
 	}
 }

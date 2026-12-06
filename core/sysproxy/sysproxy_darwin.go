@@ -30,6 +30,11 @@ func Disable() error {
 	return nil
 }
 
+// DisableIfLocal turns off macOS system proxy.
+func DisableIfLocal() error {
+	return Disable()
+}
+
 func activeNetworkServices() []string {
 	out, err := exec.Command("networksetup", "-listallnetworkservices").CombinedOutput()
 	if err != nil {

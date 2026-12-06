@@ -366,10 +366,13 @@ class _ManaShieldReactorState extends State<ManaShieldReactor>
         widget.state == VpnConnectionState.connecting ||
         widget.state == VpnConnectionState.disconnecting;
 
+    final isDisconnecting = widget.state == VpnConnectionState.disconnecting;
+    final canTap = !isDisconnecting && widget.onPressed != null;
+
     return MotionPressScale(
       pressedScale: 0.91,
-      enabled: !isTransitioning && widget.onPressed != null,
-      onTap: isTransitioning
+      enabled: canTap,
+      onTap: !canTap
           ? null
           : () {
               if (!MediaQuery.disableAnimationsOf(context)) {

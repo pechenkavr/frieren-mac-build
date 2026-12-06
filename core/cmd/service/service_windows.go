@@ -22,7 +22,7 @@ func (s *frierenSvc) Execute(args []string, r <-chan svc.ChangeRequest, changes 
 	ctx, cancel := context.WithCancel(context.Background())
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- runCoreDaemon(ctx, s.pipePath, s.geoDir)
+		errCh <- runCoreDaemon(ctx, s.pipePath, s.geoDir, 0)
 	}()
 
 	changes <- svc.Status{State: svc.Running, Accepts: accepted}

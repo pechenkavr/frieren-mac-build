@@ -49,6 +49,8 @@ type OutboundInterfaceDetector interface {
 // Engine manages Xray-core lifecycle, traffic counters, ring-buffer logs, and system proxy.
 type Engine struct {
 	mu          sync.Mutex
+	cancelMu    sync.Mutex
+	startCancel context.CancelFunc
 	inst        *core.Instance
 	tun         TunBridge
 	cb          Callbacks
@@ -162,10 +164,34 @@ func (e *Engine) ensureGeoAssetsLocked(req *types.StartRequest) {
 	}
 }
 
+func (e *Engine) cancelActiveStart() {
+	e.cancelMu.Lock()
+	cancel := e.startCancel
+	e.cancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (e *Engine) setActiveStartCancel(cancel context.CancelFunc) {
+	e.cancelMu.Lock()
+	e.startCancel = cancel
+	e.cancelMu.Unlock()
+}
+
 // Start launches Xray-core and attaches TUN or System Proxy according to StartRequest.
 func (e *Engine) Start(req types.StartRequest) error {
+	e.cancelActiveStart()
+
 	e.mu.Lock()
 	defer e.mu.Unlock()
+
+	startCtx, startCancel := context.WithTimeout(context.Background(), 22*time.Second)
+	e.setActiveStartCancel(startCancel)
+	defer func() {
+		startCancel()
+		e.setActiveStartCancel(nil)
+	}()
 
 	if e.inst != nil {
 		_ = e.stopLocked()
@@ -183,12 +209,18 @@ func (e *Engine) Start(req types.StartRequest) error {
 		if req.Tun.OutboundInterface == "" {
 			if det, ok := e.tun.(OutboundInterfaceDetector); ok {
 				if physIf := det.DetectOutboundInterface(); physIf != "" {
-					req.Tun.OutboundInterface = physIf
-					e.AppendLog("info", "tun", fmt.Sprintf("Сокеты ядра привязаны к физическому интерфейсу: %s", physIf))
+					if _, ifErr := net.InterfaceByName(physIf); ifErr == nil {
+						req.Tun.OutboundInterface = physIf
+						e.AppendLog("info", "tun", fmt.Sprintf("Сокеты ядра привязаны к физическому интерфейсу: %s", physIf))
+					}
 				}
 			}
 		}
-		e.preResolveTunHostsLocked(&req)
+		e.preResolveTunHostsLocked(startCtx, &req)
+	}
+
+	if err := e.checkStartAbortedLocked(startCtx, nil); err != nil {
+		return err
 	}
 
 	xrayCfg, cfgBytes, err := configbuilder.LoadXrayConfig(req)
@@ -229,6 +261,10 @@ func (e *Engine) Start(req types.StartRequest) error {
 	}
 	xlog.RegisterHandler(xrayLogBridge{eng: e})
 
+	if err := e.checkStartAbortedLocked(startCtx, inst); err != nil {
+		return err
+	}
+
 	if req.TunnelMode == types.TunnelModeSystemProxy {
 		httpPort := req.Advanced.HTTPPort
 		if httpPort <= 0 {
@@ -240,11 +276,21 @@ func (e *Engine) Start(req types.StartRequest) error {
 			return err
 		}
 	} else if req.TunnelMode == types.TunnelModeTun && e.tun != nil {
+		_ = sysproxy.DisableIfLocal()
 		if err := e.tun.Start(req); err != nil {
 			_ = inst.Close()
 			e.emitErrorLocked("TUN_START_ERROR", err.Error())
 			return err
 		}
+	}
+
+	if err := startCtx.Err(); err != nil {
+		if e.tun != nil {
+			_ = e.tun.Stop()
+		}
+		_ = sysproxy.Disable()
+		_ = inst.Close()
+		return e.handleAbortedStartErrLocked(err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -276,8 +322,29 @@ func (e *Engine) Start(req types.StartRequest) error {
 	return nil
 }
 
+func (e *Engine) checkStartAbortedLocked(ctx context.Context, inst *core.Instance) error {
+	if err := ctx.Err(); err != nil {
+		if inst != nil {
+			_ = inst.Close()
+		}
+		return e.handleAbortedStartErrLocked(err)
+	}
+	return nil
+}
+
+func (e *Engine) handleAbortedStartErrLocked(err error) error {
+	if err == context.Canceled {
+		e.emitStateLocked(types.VpnStatus{State: types.StateDisconnected})
+		e.AppendLog("info", "core", "Подключение отменено")
+		return fmt.Errorf("подключение отменено")
+	}
+	e.emitErrorLocked("CONNECT_TIMEOUT", "Превышено время запуска туннеля")
+	return fmt.Errorf("превышено время запуска туннеля: %w", err)
+}
+
 // Stop shuts down the active Xray instance, TUN bridge, and Windows System Proxy.
 func (e *Engine) Stop() error {
+	e.cancelActiveStart()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.stopLocked()
@@ -461,7 +528,7 @@ func (e *Engine) emitErrorLocked(code, msg string) {
 	})
 }
 
-func (e *Engine) preResolveTunHostsLocked(req *types.StartRequest) {
+func (e *Engine) preResolveTunHostsLocked(parent context.Context, req *types.StartRequest) {
 	candidates := []string{}
 	if host := extractOutboundHost(req.OutboundJSON); host != "" {
 		candidates = append(candidates, host)
@@ -481,6 +548,9 @@ func (e *Engine) preResolveTunHostsLocked(req *types.StartRequest) {
 	}
 	seen := map[string]struct{}{}
 	for _, host := range candidates {
+		if parent.Err() != nil {
+			return
+		}
 		h := strings.TrimSpace(host)
 		if h == "" {
 			continue
@@ -492,14 +562,16 @@ func (e *Engine) preResolveTunHostsLocked(req *types.StartRequest) {
 		if net.ParseIP(h) != nil {
 			continue
 		}
-		ips, err := net.LookupIP(h)
+		dnsCtx, cancel := context.WithTimeout(parent, 3*time.Second)
+		addrs, err := net.DefaultResolver.LookupIPAddr(dnsCtx, h)
+		cancel()
 		if err != nil {
 			e.AppendLog("warn", "tun", fmt.Sprintf("Пред-резолв %s не удался: %v", h, err))
 			continue
 		}
 		var v4s []string
-		for _, ip := range ips {
-			if v4 := ip.To4(); v4 != nil {
+		for _, a := range addrs {
+			if v4 := a.IP.To4(); v4 != nil {
 				v4s = append(v4s, v4.String())
 			}
 		}
