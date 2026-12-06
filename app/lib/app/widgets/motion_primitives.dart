@@ -72,11 +72,10 @@ class _MotionPressScaleState extends State<MotionPressScale>
       _ctrl.value = 1.0;
       return;
     }
-    final target = _hovered ? 1.02 : 1.0;
     final sim = SpringSimulation(
       FrierenMotion.snappySpring,
       _ctrl.value,
-      target,
+      1.0,
       0.0,
     );
     _ctrl.animateWith(sim);
@@ -90,17 +89,13 @@ class _MotionPressScaleState extends State<MotionPressScale>
       onEnter: (_) {
         if (!active) return;
         _hovered = true;
-        if (!MediaQuery.disableAnimationsOf(context)) {
-          _ctrl.animateTo(
-            1.02,
-            duration: FrierenMotion.fast,
-            curve: FrierenMotion.easeOutCrisp,
-          );
-        }
       },
       onExit: (_) {
+        if (!_hovered) return;
         _hovered = false;
-        _release();
+        if (_ctrl.value != 1.0) {
+          _release();
+        }
       },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -702,80 +697,61 @@ class _SpotlightPerspectiveCardState extends State<SpotlightPerspectiveCard> {
   Widget build(BuildContext context) {
     final tokens = Theme.of(context).extension<FrierenThemeTokens>()!;
     final reduced = MediaQuery.disableAnimationsOf(context);
-    final spot = _localNorm;
+    final spot = reduced ? null : _localNorm;
     final glowColor = widget.accentGlow ?? Colors.white;
-
-    final matrix = Matrix4.identity();
-    if (!reduced && spot != null) {
-      matrix
-        ..setEntry(3, 2, 0.0008)
-        ..rotateX(-spot.dy * 0.035)
-        ..rotateY(spot.dx * 0.035);
-    }
-
-    final cardContent = Container(
-      decoration: BoxDecoration(
-        borderRadius: widget.borderRadius,
-        gradient: widget.backgroundGradient,
-        color: widget.backgroundGradient == null
-            ? const Color(0xFF08080A).withValues(alpha: 0.86)
-            : null,
-        border: Border.all(
-          color: widget.borderColor ?? tokens.cardBorder,
-          width: 1.1,
-        ),
-        boxShadow: widget.boxShadow,
-      ),
-      child: spot == null
-          ? Padding(padding: widget.padding, child: widget.child)
-          : ClipRRect(
-              borderRadius: widget.borderRadius,
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: RadialGradient(
-                            center: Alignment(spot.dx, spot.dy),
-                            radius: 0.95,
-                            colors: [
-                              glowColor.withValues(alpha: 0.11),
-                              Colors.transparent,
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                  Padding(padding: widget.padding, child: widget.child),
-                ],
-              ),
-            ),
-    );
 
     return MouseRegion(
       onHover: (e) {
+        if (reduced) return;
         final box = context.findRenderObject() as RenderBox?;
         if (box == null || !box.hasSize) return;
         final w = box.size.width;
         final h = box.size.height;
         if (w <= 0 || h <= 0) return;
-        setState(() {
-          _localNorm = Offset(
-            ((e.localPosition.dx / w) - 0.5).clamp(-0.5, 0.5) * 2.0,
-            ((e.localPosition.dy / h) - 0.5).clamp(-0.5, 0.5) * 2.0,
-          );
-        });
+        final next = Offset(
+          ((e.localPosition.dx / w) - 0.5).clamp(-0.5, 0.5) * 2.0,
+          ((e.localPosition.dy / h) - 0.5).clamp(-0.5, 0.5) * 2.0,
+        );
+        if (_localNorm != null && (next - _localNorm!).distanceSquared < 0.0004) {
+          return;
+        }
+        setState(() => _localNorm = next);
       },
-      onExit: (_) => setState(() => _localNorm = null),
-      child: spot == null
-          ? cardContent
-          : Transform(
-              transform: matrix,
-              alignment: Alignment.center,
-              child: cardContent,
+      onExit: (_) {
+        if (_localNorm != null) {
+          setState(() => _localNorm = null);
+        }
+      },
+      child: RepaintBoundary(
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: widget.borderRadius,
+            gradient: widget.backgroundGradient,
+            color: widget.backgroundGradient == null
+                ? const Color(0xFF08080A).withValues(alpha: 0.86)
+                : null,
+            border: Border.all(
+              color: widget.borderColor ?? tokens.cardBorder,
+              width: 1.1,
             ),
+            boxShadow: widget.boxShadow,
+          ),
+          foregroundDecoration: spot == null
+              ? null
+              : BoxDecoration(
+                  borderRadius: widget.borderRadius,
+                  gradient: RadialGradient(
+                    center: Alignment(spot.dx, spot.dy),
+                    radius: 0.95,
+                    colors: [
+                      glowColor.withValues(alpha: 0.09),
+                      Colors.transparent,
+                    ],
+                  ),
+                ),
+          child: Padding(padding: widget.padding, child: widget.child),
+        ),
+      ),
     );
   }
 }
