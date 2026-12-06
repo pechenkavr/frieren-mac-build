@@ -73,13 +73,16 @@ jobs:
           path: FrierenVPN-App-*.dmg
 
       - name: Merge versions.json & Deploy to updates.frieren.lol (when UPDATES_SSH_KEY is set)
-        if: ${{ secrets.UPDATES_SSH_KEY != '' }}
         env:
           SSH_KEY: ${{ secrets.UPDATES_SSH_KEY }}
           UPDATES_HOST: ${{ secrets.UPDATES_HOST || '48.102.205.120' }}
           UPDATES_USER: ${{ secrets.UPDATES_USER || 'root' }}
           UPDATES_PATH: ${{ secrets.UPDATES_PATH || '/var/www/frieren-updates/updates' }}
         run: |
+          if [ -z "$SSH_KEY" ]; then
+            echo "UPDATES_SSH_KEY secret is not set — skipping upload."
+            exit 0
+          fi
           REL_VER="${{ github.event.inputs.version || github.ref_name }}"
           REL_VER="${REL_VER#v}"
           DMG_FILE="$(find . -maxdepth 1 -name 'FrierenVPN-App-*.dmg' | head -n1)"
