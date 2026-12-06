@@ -8,6 +8,7 @@ Thumbs.db
 .vscode/
 
 # Build outputs & binaries
+dist/
 core/build/
 *.exe
 *.exe~

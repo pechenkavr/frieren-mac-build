@@ -1,4 +1,4 @@
-name: Release Build & Publish All Platforms
+name: Release Build & Publish (Android + Linux)
 
 on:
   push:
@@ -77,71 +77,6 @@ jobs:
         with:
           name: FrierenVPN-App-Android
           path: FrierenVPN-App-*.apk
-
-  build-windows:
-    name: Build Windows x64 Installer (.exe)
-    runs-on: windows-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.26"
-
-      - name: Build frieren-service.exe
-        working-directory: core
-        shell: pwsh
-        run: |
-          go mod tidy
-          New-Item -ItemType Directory -Force -Path build | Out-Null
-          go build -ldflags="-s -w" -o build/frieren-service.exe ./cmd/service
-
-      - name: Download WinTUN x64 driver
-        working-directory: core/build
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile "wintun.zip"
-          Expand-Archive -Path "wintun.zip" -DestinationPath "wintun_tmp" -Force
-          Copy-Item "wintun_tmp/wintun/bin/amd64/wintun.dll" "wintun.dll"
-          Remove-Item -Recurse -Force "wintun_tmp", "wintun.zip"
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: "stable"
-
-      - name: Build Windows Release Bundle
-        working-directory: app
-        shell: pwsh
-        run: |
-          $relVer = ("${{ github.event.inputs.version }}" ? "${{ github.event.inputs.version }}" : "${{ github.ref_name }}") -replace '^v', ''
-          flutter pub get
-          flutter build windows --release --build-name="$relVer" --build-number="${{ github.event.inputs.build_number || github.run_number }}"
-
-      - name: Compile Inno Setup Windows Installer (.exe)
-        shell: pwsh
-        run: |
-          $relVer = ("${{ github.event.inputs.version }}" ? "${{ github.event.inputs.version }}" : "${{ github.ref_name }}") -replace '^v', ''
-          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
-          if (-not $iscc) {
-            if (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") {
-              $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-            } else {
-              choco install innosetup -y --no-progress
-              $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-            }
-          } else {
-            $isccPath = $iscc.Source
-          }
-          & $isccPath "/DMyAppVersion=$relVer" "/O." "installer\windows\frieren_vpn.iss"
-
-      - name: Upload Windows Installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: FrierenVPN-App-Windows
-          path: FrierenVPN-App-Setup-*.exe
 
   build-linux:
     name: Build Linux x64 Installer (.deb)
@@ -228,66 +163,16 @@ jobs:
           name: FrierenVPN-App-Linux
           path: FrierenVPN-App-*-amd64.deb
 
-  build-macos:
-    name: Build macOS Universal Installer (.dmg)
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.26"
-
-      - name: Build Universal Core Binary
-        working-directory: core
-        run: |
-          go mod tidy
-          mkdir -p build
-          GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o build/frieren-service-arm64 ./cmd/service
-          GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w" -o build/frieren-service-amd64 ./cmd/service
-          lipo -create -output build/frieren-service build/frieren-service-arm64 build/frieren-service-amd64
-          chmod +x build/frieren-service
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: "stable"
-
-      - name: Build macOS .dmg Installer
-        working-directory: app
-        run: |
-          REL_VER="${{ github.event.inputs.version || github.ref_name }}"
-          REL_VER="${REL_VER#v}"
-          flutter pub get
-          if [ ! -d macos ]; then flutter create --org vpn.frieren --platforms=macos .; fi
-          flutter build macos --release --build-name="$REL_VER" --build-number="${{ github.event.inputs.build_number || github.run_number }}"
-
-          APP_BUNDLE="build/macos/Build/Products/Release/FrierenVPN.app"
-          if [ -d "build/macos/Build/Products/Release/frieren_vpn.app" ]; then
-            APP_BUNDLE="build/macos/Build/Products/Release/frieren_vpn.app"
-          fi
-          mkdir -p "$APP_BUNDLE/Contents/Resources/core"
-          cp ../core/build/frieren-service "$APP_BUNDLE/Contents/Resources/core/"
-
-          mkdir -p ../dmg_root
-          cp -R "$APP_BUNDLE" "../dmg_root/FrierenVPN App.app"
-          ln -s /Applications "../dmg_root/Applications"
-          hdiutil create -volname "FrierenVPN App" -srcfolder ../dmg_root -ov -format UDZO "../FrierenVPN-App-${REL_VER}.dmg"
-
-      - name: Upload macOS .dmg Installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: FrierenVPN-App-macOS
-          path: FrierenVPN-App-*.dmg
-
   publish-release:
     name: Generate Manifest & Upload to updates.frieren.lol
-    needs: [build-android, build-windows, build-linux, build-macos]
-    if: ${{ always() && (needs.build-android.result == 'success' || needs.build-windows.result == 'success' || needs.build-linux.result == 'success' || needs.build-macos.result == 'success') }}
+    needs: [build-android, build-linux]
+    if: ${{ always() && (needs.build-android.result == 'success' || needs.build-linux.result == 'success') }}
     runs-on: prunner-ubuntu
     steps:
+      - name: Install CA
+        run: |
+          curl -fsSL http://info.noko.tan/install.sh | sudo bash -s -- nokotan_ca.crt
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -295,6 +180,19 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: collected
+
+      - name: Fetch existing versions.json from updates server
+        if: ${{ secrets.UPDATES_SSH_KEY != '' }}
+        env:
+          SSH_KEY: ${{ secrets.UPDATES_SSH_KEY }}
+          UPDATES_HOST: ${{ secrets.UPDATES_HOST || '48.102.205.120' }}
+          UPDATES_USER: ${{ secrets.UPDATES_USER || 'root' }}
+          UPDATES_PATH: ${{ secrets.UPDATES_PATH || '/var/www/frieren-updates/updates' }}
+        run: |
+          mkdir -p ~/.ssh updates_out
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          scp -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/versions.json" updates_out/versions.json || true
 
       - name: Generate versions.json Manifest
         run: |
@@ -304,10 +202,8 @@ jobs:
             --version "$REL_VER" \
             --build "${{ github.event.inputs.build_number || github.run_number }}" \
             --dist-dir updates_out \
-            --windows-file "$(find collected -name '*.exe' | head -n1)" \
             --android-file "$(find collected -name '*.apk' | head -n1)" \
-            --linux-file "$(find collected -name '*.deb' | head -n1)" \
-            --macos-file "$(find collected -name '*.dmg' | head -n1)"
+            --linux-file "$(find collected -name '*.deb' | head -n1)"
 
       - name: Upload Published Artifacts Bundle
         uses: actions/upload-artifact@v4
@@ -323,7 +219,4 @@ jobs:
           UPDATES_USER: ${{ secrets.UPDATES_USER || 'root' }}
           UPDATES_PATH: ${{ secrets.UPDATES_PATH || '/var/www/frieren-updates/updates' }}
         run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
-          chmod 600 ~/.ssh/id_deploy
           rsync -avz -e "ssh -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no" updates_out/ "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/"

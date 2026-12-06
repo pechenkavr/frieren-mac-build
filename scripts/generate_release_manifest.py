@@ -81,6 +81,18 @@ def main() -> None:
     for plat in latest_platforms:
         existing.setdefault("min_supported", {}).setdefault(plat, ver)
 
+    prev_rel = next(
+        (r for r in existing.get("releases", []) if r.get("version") == ver),
+        None,
+    )
+    merged_artifacts = {}
+    if isinstance(prev_rel, dict) and isinstance(prev_rel.get("artifacts"), dict):
+        for k, v in prev_rel["artifacts"].items():
+            # Keep previous valid uploaded artifacts for platforms not built in this run
+            if isinstance(v, dict) and v.get("size", 0) > 0:
+                merged_artifacts[k] = v
+    merged_artifacts.update(artifacts)
+
     releases = [r for r in existing.get("releases", []) if r.get("version") != ver]
     releases.insert(0, {
         "version": ver,
@@ -91,7 +103,7 @@ def main() -> None:
             "ru": args.changelog_ru,
             "en": args.changelog_en,
         },
-        "artifacts": artifacts,
+        "artifacts": merged_artifacts,
     })
     existing["releases"] = releases[: args.keep_last]
 
