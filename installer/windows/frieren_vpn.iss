@@ -52,7 +52,7 @@ Name: "{commondesktop}\FrierenVPN App"; Filename: "{app}\frieren_vpn.exe"
 [Run]
 Filename: "sc.exe"; Parameters: "stop FrierenVpnService"; Flags: runhidden
 Filename: "sc.exe"; Parameters: "delete FrierenVpnService"; Flags: runhidden
-Filename: "{app}\frieren_vpn.exe"; Description: "Запустить FrierenVPN App"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\frieren_vpn.exe"; Description: "Запустить FrierenVPN App"; Flags: nowait postinstall skipifsilent shellexec
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM frieren_vpn.exe /T"; Flags: runhidden
