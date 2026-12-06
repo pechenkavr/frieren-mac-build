@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.0-beta or 1.0.0)"
+        description: "Release version (e.g. 1.0.1 or 1.0.0-beta)"
         required: true
-        default: "1.0.0-beta"
+        default: "1.0.1"
       build_number:
         description: "Numeric build number"
         required: true
-        default: "1"
+        default: "2"
 
 jobs:
   build-android:
