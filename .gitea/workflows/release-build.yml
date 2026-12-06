@@ -185,14 +185,15 @@ jobs:
         if: ${{ secrets.UPDATES_SSH_KEY != '' }}
         env:
           SSH_KEY: ${{ secrets.UPDATES_SSH_KEY }}
-          UPDATES_HOST: ${{ secrets.UPDATES_HOST || '48.102.205.120' }}
+          UPDATES_HOST: ${{ secrets.UPDATES_HOST || 'media.frieren.lol' }}
+          UPDATES_PORT: ${{ secrets.UPDATES_PORT || '10000' }}
           UPDATES_USER: ${{ secrets.UPDATES_USER || 'root' }}
           UPDATES_PATH: ${{ secrets.UPDATES_PATH || '/var/www/frieren-updates/updates' }}
         run: |
           mkdir -p ~/.ssh updates_out
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
-          scp -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/versions.json" updates_out/versions.json || true
+          scp -P "${UPDATES_PORT}" -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/versions.json" updates_out/versions.json || true
 
       - name: Generate versions.json Manifest
         run: |
@@ -215,8 +216,9 @@ jobs:
         if: ${{ secrets.UPDATES_SSH_KEY != '' }}
         env:
           SSH_KEY: ${{ secrets.UPDATES_SSH_KEY }}
-          UPDATES_HOST: ${{ secrets.UPDATES_HOST || '48.102.205.120' }}
+          UPDATES_HOST: ${{ secrets.UPDATES_HOST || 'media.frieren.lol' }}
+          UPDATES_PORT: ${{ secrets.UPDATES_PORT || '10000' }}
           UPDATES_USER: ${{ secrets.UPDATES_USER || 'root' }}
           UPDATES_PATH: ${{ secrets.UPDATES_PATH || '/var/www/frieren-updates/updates' }}
         run: |
-          rsync -avz -e "ssh -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no" updates_out/ "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/"
+          rsync -avz -e "ssh -p ${UPDATES_PORT} -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no" updates_out/ "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/"
