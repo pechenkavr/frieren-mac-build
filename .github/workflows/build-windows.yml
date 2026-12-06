@@ -1,0 +1,155 @@
+name: Build & Publish Windows Installer (.exe)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.1 or 1.0.0-beta)"
+        required: true
+        default: "1.0.1"
+      build_number:
+        description: "Numeric build number"
+        required: true
+        default: "2"
+
+jobs:
+  build-windows:
+    name: Build Windows x64 Installer (.exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build Windows Core Service & WinTUN
+        shell: pwsh
+        working-directory: core
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          go mod tidy
+          go build -ldflags="-s -w" -o build\frieren-service.exe ./cmd/service
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+          if (-not (Test-Path build\wintun.dll)) {
+            Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.14.1.zip" -OutFile build\wintun.zip
+            Expand-Archive -Path build\wintun.zip -DestinationPath build\wintun_tmp -Force
+            Copy-Item build\wintun_tmp\wintun\bin\amd64\wintun.dll build\wintun.dll -Force
+            Remove-Item -Recurse -Force build\wintun_tmp, build\wintun.zip
+          }
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          cache: true
+
+      - name: Build Flutter Windows Release
+        shell: pwsh
+        working-directory: app
+        run: |
+          $rawVer = "${{ github.event.inputs.version }}"
+          if ([string]::IsNullOrWhiteSpace($rawVer)) { $rawVer = "${{ github.ref_name }}" }
+          $relVer = $rawVer.TrimStart('v')
+          $buildNum = "${{ github.event.inputs.build_number }}"
+          if ([string]::IsNullOrWhiteSpace($buildNum)) { $buildNum = "${{ github.run_number }}" }
+
+          flutter pub get
+          flutter build windows --release --build-name="$relVer" --build-number="$buildNum"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Compile Inno Setup Installer (.exe)
+        shell: pwsh
+        run: |
+          $rawVer = "${{ github.event.inputs.version }}"
+          if ([string]::IsNullOrWhiteSpace($rawVer)) { $rawVer = "${{ github.ref_name }}" }
+          $relVer = $rawVer.TrimStart('v')
+
+          $iscc = $null
+          $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          if ($cmd) { $iscc = $cmd.Source }
+          if (-not $iscc) {
+            foreach ($p in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe",
+              (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+            )) {
+              if (Test-Path $p) { $iscc = $p; break }
+            }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            foreach ($p in @(
+              "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+              "C:\Program Files\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $p) { $iscc = $p; break }
+            }
+          }
+          if (-not $iscc) { throw "ISCC.exe not found" }
+
+          New-Item -ItemType Directory -Force -Path dist\windows | Out-Null
+          & $iscc "/DMyAppVersion=$relVer" "/Odist\windows" "installer\windows\frieren_vpn.iss"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Upload Windows Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FrierenVPN-App-Windows
+          path: dist/windows/FrierenVPN-App-Setup-*-x64.exe
+
+      - name: Merge versions.json & Deploy to updates.frieren.lol (when UPDATES_SSH_KEY is set)
+        shell: bash
+        env:
+          SSH_KEY: ${{ secrets.UPDATES_SSH_KEY }}
+          UPDATES_HOST: ${{ secrets.UPDATES_HOST || 'media.frieren.lol' }}
+          UPDATES_PORT: ${{ secrets.UPDATES_PORT || '10000' }}
+          UPDATES_USER: ${{ secrets.UPDATES_USER || 'root' }}
+          UPDATES_PATH: ${{ secrets.UPDATES_PATH || '/var/www/frieren-updates/updates' }}
+        run: |
+          if [ -z "$SSH_KEY" ]; then
+            echo "UPDATES_SSH_KEY secret is not set — skipping upload."
+            exit 0
+          fi
+          REL_VER="${{ github.event.inputs.version || github.ref_name }}"
+          REL_VER="${REL_VER#v}"
+          BUILD_NUM="${{ github.event.inputs.build_number || github.run_number }}"
+          EXE_FILE="$(find dist/windows -maxdepth 1 -name 'FrierenVPN-App-Setup-*-x64.exe' | head -n1)"
+          if [ -z "$EXE_FILE" ]; then
+            echo "Windows installer .exe not found" >&2
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh updates_out
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+
+          scp -P "${UPDATES_PORT}" -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/versions.json" updates_out/versions.json || true
+
+          python scripts/generate_release_manifest.py \
+            --version "$REL_VER" \
+            --build "$BUILD_NUM" \
+            --dist-dir updates_out \
+            --windows-file "$EXE_FILE"
+
+          (
+            set -e
+            cd updates_out
+            find . -type f | while IFS= read -r rel; do
+              rel="${rel#./}"
+              rel_dir="$(dirname "$rel")"
+              ssh -n -p "${UPDATES_PORT}" -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}" "mkdir -p '${UPDATES_PATH}/${rel_dir}'"
+              scp -P "${UPDATES_PORT}" -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no "$rel" "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/${rel}"
+            done
+          )
