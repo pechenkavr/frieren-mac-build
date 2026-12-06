@@ -11,6 +11,12 @@ AppVersion={#MyAppVersion}
 AppPublisher=FrierenVPN
 DefaultDirName={autopf}\FrierenVPN App
 DefaultGroupName=FrierenVPN App
+UsePreviousAppDir=yes
+UsePreviousGroup=yes
+DisableWelcomePage=yes
+DisableDirPage=auto
+DisableProgramGroupPage=auto
+DisableReadyPage=yes
 OutputBaseFilename=FrierenVPN-App-Setup-{#MyAppVersion}-x64
 Compression=lzma2/ultra64
 SolidCompression=yes
@@ -20,6 +26,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\..\app\assets\icons\app_icon.ico
 CloseApplications=yes
 CloseApplicationsFilter=*.exe
+RestartApplications=no
 
 [Files]
 Source: "..\..\app\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -62,5 +69,7 @@ begin
   Exec('sc.exe', 'delete FrierenVpnService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM frieren-service.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM frieren_vpn.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('route.exe', 'delete 0.0.0.0 mask 128.0.0.0 172.29.0.2', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('route.exe', 'delete 128.0.0.0 mask 128.0.0.0 172.29.0.2', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
 end;

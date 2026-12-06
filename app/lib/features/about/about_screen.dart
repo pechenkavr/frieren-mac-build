@@ -283,10 +283,15 @@ class AboutScreen extends ConsumerWidget {
                     onCheckXray: () => _checkXrayCore(context, ref, sStr),
                     onOpenDownload: () {
                       final release = updateState.latestRelease;
+                      final shaPart = (release != null &&
+                              release.sha256.isNotEmpty &&
+                              release.sha256 != 'pending-first-release-build')
+                          ? '?v=${Uri.encodeComponent(release.sha256.substring(0, release.sha256.length.clamp(0, 12)))}'
+                          : '';
                       final url = (release != null &&
                               updateState.activeMirrorUrl.isNotEmpty &&
                               release.downloadPath.isNotEmpty)
-                          ? '${updateState.activeMirrorUrl}/${release.downloadPath}'
+                          ? '${updateState.activeMirrorUrl}/updates/${release.downloadPath.replaceFirst(RegExp(r'^/+'), '')}$shaPart'
                           : FrierenAppMeta.websiteUrl;
                       if (url.isNotEmpty) {
                         openExternal(url);

@@ -204,8 +204,12 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
       );
 
       if (!mounted) return;
+      final hasNewerBuild = parsedRelease != null &&
+          parsedRelease.version == FrierenAppMeta.appVersion &&
+          parsedRelease.build > FrierenAppMeta.appBuild;
       if (parsedRelease != null &&
-          isVersionNewer(parsedRelease.version, FrierenAppMeta.appVersion)) {
+          (isVersionNewer(parsedRelease.version, FrierenAppMeta.appVersion) ||
+              hasNewerBuild)) {
         state = state.copyWith(
           status: AppUpdateStatus.available,
           latestRelease: parsedRelease,
