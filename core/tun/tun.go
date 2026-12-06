@@ -2,6 +2,7 @@ package tun
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 
 	"frieren.vpn/core/types"
@@ -46,7 +47,14 @@ func (b *Bridge) Start(cfg types.StartRequest) error {
 	}
 	ifName := cfg.Tun.InterfaceName
 	if ifName == "" {
-		ifName = "FrierenTUN"
+		switch runtime.GOOS {
+		case "darwin":
+			ifName = "utun"
+		case "linux":
+			ifName = "frieren0"
+		default:
+			ifName = "FrierenTUN"
+		}
 	}
 
 	device := fmt.Sprintf("tun://%s", ifName)

@@ -3,7 +3,6 @@
 package tun
 
 import (
-	"encoding/json"
 	"fmt"
 	"net"
 	"os/exec"
@@ -173,46 +172,6 @@ func cleanupPlatformTun(ifName string) {
 	for _, ip := range routes {
 		_ = exec.Command("route", "delete", ip).Run()
 	}
-}
-
-func resolveOutboundIPs(raw json.RawMessage) []string {
-	var ob map[string]any
-	if err := json.Unmarshal(raw, &ob); err != nil {
-		return nil
-	}
-	settings, _ := ob["settings"].(map[string]any)
-	if settings == nil {
-		return nil
-	}
-	var host string
-	for _, key := range []string{"vnext", "servers"} {
-		if arr, ok := settings[key].([]any); ok && len(arr) > 0 {
-			if m, ok := arr[0].(map[string]any); ok {
-				host, _ = m["address"].(string)
-				break
-			}
-		}
-	}
-	if host == "" {
-		host, _ = settings["address"].(string)
-	}
-	if host == "" {
-		return nil
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
-		return []string{ip.String()}
-	}
-	ips, err := net.LookupIP(host)
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, ip := range ips {
-		if v4 := ip.To4(); v4 != nil {
-			out = append(out, v4.String())
-		}
-	}
-	return out
 }
 
 func detectDefaultGateway() (gw string, ifName string, ifIdx string, err error) {

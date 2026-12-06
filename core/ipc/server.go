@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"sync"
 
 	"frieren.vpn/core/crypto"
@@ -194,9 +195,20 @@ func (s *Server) dispatch(ctx context.Context, req rpcRequest) rpcResponse {
 			geoDir = s.eng.GeoDir()
 		}
 		ipOk, siteOk, ipSz, siteSz := geo.Status(geoDir)
+		tunVer := "tun2socks v2.7.0"
+		switch runtime.GOOS {
+		case "windows":
+			tunVer = "tun2socks v2.7.0; Wintun"
+		case "linux":
+			tunVer = "tun2socks v2.7.0; Linux TUN"
+		case "darwin":
+			tunVer = "tun2socks v2.7.0; macOS utun"
+		}
 		return ok(types.CoreVersionInfo{
 			Version:       CoreVersion,
 			XrayVersion:   xraycore.Version(),
+			TunVersion:    tunVer,
+			OsInfo:        runtime.GOOS + " " + runtime.GOARCH,
 			GeoDir:        geoDir,
 			GeoIPExists:   ipOk,
 			GeoSiteExists: siteOk,

@@ -65,7 +65,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
     @Volatile
     private var currentState: String = "disconnected"
     @Volatile
-    private var currentServerName: String = "FrierenVPN"
+    private var currentServerName: String = "FrierenVPN App"
     @Volatile
     private var currentNodeId: Long = -1L
     @Volatile
@@ -95,7 +95,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
         Mobile.setCallback(this)
         ensureChannel()
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        currentServerName = prefs.getString(KEY_LAST_SERVER, "FrierenVPN") ?: "FrierenVPN"
+        currentServerName = prefs.getString(KEY_LAST_SERVER, "FrierenVPN App") ?: "FrierenVPN App"
         currentNodeId = prefs.getLong(KEY_CURRENT_NODE_ID, -1L)
         isEn = prefs.getString(KEY_LAST_LOCALE, "ru") == "en"
         val nodesRaw = prefs.getString(KEY_SWITCH_NODES_JSON, null)
@@ -222,7 +222,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
         val ipv6Mode = req.optJSONObject("advanced")?.optString("ipv6_mode", "prefer_v4") ?: "prefer_v4"
 
         val builder = Builder()
-            .setSession("FrierenVPN")
+            .setSession("FrierenVPN App")
             .setMtu(1500)
             .addAddress("172.19.0.1", 30)
             .addRoute("0.0.0.0", 0)
@@ -352,7 +352,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
             val nm = getSystemService(NotificationManager::class.java)
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "FrierenVPN",
+                "FrierenVPN App",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = if (isEn) "Active VPN tunnel status and traffic" else "Статус активного VPN-туннеля и трафик"
@@ -480,7 +480,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
         }
 
         builder
-            .setContentTitle("FrierenVPN • $currentServerName")
+            .setContentTitle("FrierenVPN App • $currentServerName")
             .setContentText("$stateLabel • ↓ $downSpeedStr ↑ $upSpeedStr")
             .setSmallIcon(R.drawable.ic_frieren_tile)
             .setColor(monoPrimary)

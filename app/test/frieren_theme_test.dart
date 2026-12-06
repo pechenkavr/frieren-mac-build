@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:frieren_vpn/app/l10n/app_strings.dart';
 import 'package:frieren_vpn/app/providers.dart';
 import 'package:frieren_vpn/app/theme/frieren_theme.dart';
@@ -11,6 +13,8 @@ import 'package:frieren_vpn/app/widgets/process_banner.dart';
 import 'package:frieren_vpn/core_bridge/dto/models.dart';
 import 'package:frieren_vpn/core_bridge/stub_backend.dart';
 import 'package:frieren_vpn/features/diagnostics/diagnostics_screen.dart';
+import 'package:frieren_vpn/features/about/about_screen.dart';
+import 'package:frieren_vpn/features/about/app_update_service.dart';
 import 'package:frieren_vpn/features/home/widgets/frieren_mascot_card.dart';
 import 'package:frieren_vpn/features/promo/promo_service.dart';
 import 'package:frieren_vpn/features/settings/settings_screen.dart';
@@ -217,7 +221,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('@FrierenVPN_bot'), findsOneWidget);
-    expect(find.text('Сайт (скоро)'), findsOneWidget);
+    expect(find.text('Сайт'), findsOneWidget);
 
     await tester.pumpWidget(
       ProviderScope(
@@ -406,7 +410,7 @@ void main() {
     expect(overlaySize.height, 600);
 
     await tester.pump(const Duration(milliseconds: 150));
-    expect(find.text('FrierenVPN'), findsOneWidget);
+    expect(find.text('FrierenVPN App'), findsOneWidget);
 
     for (int i = 0; i < 7; i++) {
       await tester.pump(const Duration(milliseconds: 450));
@@ -430,5 +434,125 @@ void main() {
       ),
     );
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('AboutScreen displays Happ-style metadata rows and checks updates',
+      (tester) async {
+    expect(AppUpdateController.isVersionNewer('1.2.0', '1.0.0'), isTrue);
+    expect(AppUpdateController.isVersionNewer('1.0.0', '1.0.0'), isFalse);
+    expect(AppUpdateController.isVersionNewer('0.9.5', '1.0.0'), isFalse);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          backendProvider.overrideWithValue(StubVpnBackend()),
+          appUpdateProvider.overrideWith(
+            (ref) => AppUpdateController(seedMirrors: const []),
+          ),
+          settingsProvider.overrideWith(
+            (ref) => _FakeSettingsNotifier(
+              ref,
+              const AppSettingsModel(hwid: 'frieren-hwid-test-01'),
+            ),
+          ),
+        ],
+        child: FrierenLocaleScope(
+          lang: 'ru',
+          child: MaterialApp(
+            theme: FrierenTheme.dark(),
+            home: const AboutScreen(),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('О программе'), findsOneWidget);
+    expect(find.text(FrierenAppMeta.appVersionDisplay), findsOneWidget);
+    expect(find.text('frieren-hwid-test-01'), findsOneWidget);
+    expect(find.text('https://download.frieren.lol'), findsOneWidget);
+    expect(find.text('Third-Party Licenses'), findsOneWidget);
+    expect(find.text('Показать'), findsOneWidget);
+    expect(find.text('У вас установлена последняя версия'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Проверить обновления'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Проверить обновления'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Проверка обновлений...'), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('У вас установлена последняя версия'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('AppUpdateController checks mirrors and parses Linux & macOS releases',
+      () async {
+    const fakeManifest = '''
+{
+  "schema": 1,
+  "latest": {
+    "windows": "1.2.0",
+    "android": "1.2.0",
+    "linux": "1.2.0",
+    "macos": "1.2.0"
+  },
+  "releases": [
+    {
+      "version": "1.2.0",
+      "build": 12,
+      "released_at": "2026-12-05T20:00:00Z",
+      "critical": false,
+      "changelog": { "ru": "Новые сборки Linux/macOS", "en": "Linux & macOS support" },
+      "artifacts": {
+        "windows_installer": { "path": "files/windows/1.2.0/FrierenVPN-App-Setup-1.2.0-x64.exe", "sha256": "aaa" },
+        "android_apk": { "path": "files/android/1.2.0/FrierenVPN-App-1.2.0.apk", "sha256": "bbb" },
+        "linux_tarball": { "path": "files/linux/1.2.0/FrierenVPN-App-1.2.0-amd64.deb", "sha256": "ccc" },
+        "macos_dmg": { "path": "files/macos/1.2.0/FrierenVPN-App-1.2.0.dmg", "sha256": "ddd" }
+      }
+    }
+  ]
+}
+''';
+    const fakeMirrors = '''
+{
+  "mirrors": [
+    { "url": "https://updates.frieren.lol", "priority": 1, "weight": 100 },
+    { "url": "https://m2.example.org", "priority": 2, "weight": 50 }
+  ]
+}
+''';
+    final mockClient = MockClient((req) async {
+      const jsonHeaders = {'content-type': 'application/json; charset=utf-8'};
+      if (req.url.path.endsWith('/versions.json')) {
+        return http.Response(fakeManifest, 200, headers: jsonHeaders);
+      }
+      if (req.url.path.endsWith('/mirrors.json')) {
+        return http.Response(fakeMirrors, 200, headers: jsonHeaders);
+      }
+      return http.Response('not found', 404);
+    });
+
+    final ctrl = AppUpdateController(
+      httpClient: mockClient,
+      seedMirrors: const ['https://updates.frieren.lol'],
+    );
+    await ctrl.checkForUpdates(platformOverride: 'linux');
+    expect(ctrl.state.status, AppUpdateStatus.available);
+    expect(ctrl.state.latestRelease?.version, '1.2.0');
+    expect(
+      ctrl.state.latestRelease?.downloadPath,
+      'files/linux/1.2.0/FrierenVPN-App-1.2.0-amd64.deb',
+    );
+    expect(ctrl.state.mirrors.length, 2);
+
+    await ctrl.checkForUpdates(platformOverride: 'macos');
+    expect(
+      ctrl.state.latestRelease?.downloadPath,
+      'files/macos/1.2.0/FrierenVPN-App-1.2.0.dmg',
+    );
+
+    expect(AppUpdateController.isVersionNewer('1.0.0', '1.0.0-beta'), isTrue);
+    expect(AppUpdateController.isVersionNewer('1.0.0-beta', '1.0.0-beta'), isFalse);
   });
 }

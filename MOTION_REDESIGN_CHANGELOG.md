@@ -89,14 +89,23 @@
 
 - [`app/lib/features/diagnostics/diagnostics_screen.dart`](app/lib/features/diagnostics/diagnostics_screen.dart) — экран-контейнер «Монитор» с `MotionSegmentedBar` (Статистика / Логи).
 - [`app/lib/features/diagnostics/stats_screen.dart`](app/lib/features/diagnostics/stats_screen.dart) и [`app/lib/features/diagnostics/logs_screen.dart`](app/lib/features/diagnostics/logs_screen.dart) — адаптация под монохромную палитру и новые виджеты.
+- [`app/lib/features/about/about_screen.dart`](app/lib/features/about/about_screen.dart) и [`app/lib/features/about/app_update_service.dart`](app/lib/features/about/app_update_service.dart) — экран «О программе» (таблица версий App/Xray/TUN, HWID, устройство, URL-схемы, ссылки Telegram/сайта `https://download.frieren.lol`, `Third-Party Licenses` + карточка проверки обновлений с заделом под `https://updates.frieren.lol` и зеркала) и кнопка `(i)` в шапке `AppBar` с бейджем обновлений.
+- [`core/types/types.go`](core/types/types.go), [`core/ipc/server.go`](core/ipc/server.go), [`core/cmd/mobile/mobile.go`](core/cmd/mobile/mobile.go) — добавлены `tun_version` (Windows/Linux/macOS/Android) и `os_info` в `CoreVersionInfo`.
+- **Поддержка Linux и macOS + единый релиз-пайплайн:**
+  - [`core/tun/tun_linux.go`](core/tun/tun_linux.go), [`core/tun/tun_darwin.go`](core/tun/tun_darwin.go), [`core/tun/tun_helpers.go`](core/tun/tun_helpers.go), [`core/tun/tun_other.go`](core/tun/tun_other.go) + [`core/sysproxy/sysproxy_linux.go`](core/sysproxy/sysproxy_linux.go), [`core/sysproxy/sysproxy_darwin.go`](core/sysproxy/sysproxy_darwin.go) — настройка TUN (`ip`/`ifconfig` + bypass маршруты + split-route `0/1` и `128/1`) и системного прокси (`gsettings`/`networksetup`).
+  - [`app/lib/core_bridge/vpn_backend.dart`](app/lib/core_bridge/vpn_backend.dart), [`app/lib/core_bridge/windows_backend.dart`](app/lib/core_bridge/windows_backend.dart), [`app/lib/main.dart`](app/lib/main.dart), [`app/lib/app/providers.dart`](app/lib/app/providers.dart), [`app/lib/features/home/home_screen.dart`](app/lib/features/home/home_screen.dart), [`app/lib/features/routing/routing_screen.dart`](app/lib/features/routing/routing_screen.dart) — универсальный десктопный IPC-клиент (включая macOS `.app/Contents/Resources/core/frieren-service` и Linux `core/frieren-service`), трей, `TUN/Proxy` переключатель и Per-App процессы (`ps -eo comm=`).
+  - [`.gitea/workflows/release-build.yml`](.gitea/workflows/release-build.yml), [`scripts/generate_release_manifest.py`](scripts/generate_release_manifest.py), [`scripts/sync_mirror.sh`](scripts/sync_mirror.sh), [`installer/windows/frieren_vpn.iss`](installer/windows/frieren_vpn.iss) — однокнопочная сборка нативных установщиков для всех 4 ОС: Windows (Inno Setup `.exe`), Android (`.apk`), Linux (`.deb`), macOS (`.dmg`), версия `1.0.0-beta` (`1.0.0 beta`), генерация `versions.json`/`mirrors.json` с SHA-256 и выгрузка на `updates.frieren.lol`, плюс скрипт автосинхронизации для зеркал.
+  - Переименование клиента в **FrierenVPN App** по всему интерфейсу Windows/Android/Linux/macOS (`pubspec.yaml` `1.0.0-beta+1`, заголовок окна, трей, шторка Android, `Runner.rc`, настройки, лицензии), с сохранением `FrierenVPN` / `@FrierenVPN_bot` для самого сервиса.
+  - Портал [`site/`](site/) (`https://download.frieren.lol`) в едином Monochrome Obsidian стиле с canvas-физикой (`CosmicManaBackdrop`, `ManaShieldReactor`, спрайты Фрирен), автоопределением ОС, скрытой взвешенной маршрутизацией по зеркалам, локальными шрифтами `.woff2`, `RU/EN` переключателем и готовым Docker-стеком (`Dockerfile`, `docker-compose.yml` с Caddy авто-HTTPS, `deploy/nginx.conf`, `deploy/DEPLOY_RU.md`).
 - [`app/lib/features/home/widgets/frieren_mascot_card.dart`](app/lib/features/home/widgets/frieren_mascot_card.dart), [`app/lib/app/widgets/process_banner.dart`](app/lib/app/widgets/process_banner.dart), [`app/lib/features/promo/promo_service.dart`](app/lib/features/promo/promo_service.dart), [`app/lib/features/subscriptions/subscriptions_screen.dart`](app/lib/features/subscriptions/subscriptions_screen.dart) — рестайлинг карточек, левая стрелка `ExpansionTile`, повышенная чёткость спрайтов.
-- [`app/test/frieren_theme_test.dart`](app/test/frieren_theme_test.dart) — расширен до **12** unit/widget-тестов (включая тёмную монохромную тему, `CosmicManaStage`, `SolairScrubberDock`, `LiveRoutePipeline`, `RadialTelemetryRing`, `LaunchStarburstOverlay` и `IntroWarpStarsPainter`).
+- [`app/test/frieren_theme_test.dart`](app/test/frieren_theme_test.dart) — расширен до **14** unit/widget-тестов (включая `AboutScreen`, сравнение pre-release версий `1.0.0 > 1.0.0-beta` и мок-проверку `versions.json`/`mirrors.json` для Linux & macOS).
 
 ---
 
 ## 8. Верификация
 
-Перед финальной сборкой прогнано в [`app/`](app/):
-- `flutter analyze --no-fatal-infos`: код возврата `0` (ошибок и предупреждений нет, 24 info-уведомления SDK `deprecated_member_use`).
-- `flutter test -r expanded`: **12/12** тестов успешно пройдены.
-- `flutter build apk --debug`: успешная сборка `app-debug.apk` и проверка установки/запуска на Android-эмуляторе (`emulator-5554`).
+Прогнано после финальных правок:
+- `go test -count=1 ./...` + `go vet` + кросс-сборка `GOOS=linux GOARCH=amd64` и `GOOS=darwin GOARCH=arm64` (в [`core/`](core/)): код возврата `0`.
+- `flutter analyze --no-fatal-infos` (в [`app/`](app/)): код возврата `0` (ошибок и предупреждений нет, 25 info-уведомлений SDK `deprecated_member_use`).
+- `flutter test -r expanded` (в [`app/`](app/)): **14/14** тестов успешно пройдены.
+- `node --check` для `site/js/app.js` и `site/js/cosmic-engine.js`, плюс браузерная проверка [`site/`](site/) на десктопе (`1440×900`) и мобильной ширине (`390×844`).

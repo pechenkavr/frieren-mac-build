@@ -107,6 +107,32 @@ class AppStrings {
       isEn ? 'Update GeoIP / GeoSite' : 'Обновить GeoIP / GeoSite';
   String get resetSettings => isEn ? 'Reset' : 'Сброс';
   String get aboutApp => isEn ? 'About' : 'О программе';
+  String get appVersionLabel => isEn ? 'App version' : 'Версия программы';
+  String get tunVersionLabel => isEn ? 'Tun version' : 'Версия Tun';
+  String get deviceInfoLabel => isEn ? 'Device' : 'Об устройстве';
+  String get telegramLabel => isEn ? 'Telegram' : 'Телеграм';
+  String get botLabel => isEn ? 'Subscription bot' : 'Бот подписок';
+  String get websiteLabel => isEn ? 'Website' : 'Сайт';
+  String get websiteSoon => isEn ? 'Coming soon' : 'Скоро';
+  String get thirdPartyLicenses => 'Third-Party Licenses';
+  String get showWord => isEn ? 'Show' : 'Показать';
+  String get upToDateTitle => isEn
+      ? 'You are using the latest version'
+      : 'У вас установлена последняя версия';
+  String get checkUpdatesBtn =>
+      isEn ? 'Check for updates' : 'Проверить обновления';
+  String get checkingUpdates =>
+      isEn ? 'Checking mirrors...' : 'Проверка обновлений...';
+  String updateAvailableTitle(String ver) => isEn
+      ? 'Version $ver available'
+      : 'Доступна новая версия $ver';
+  String get downloadUpdateBtn =>
+      isEn ? 'Download update' : 'Скачать обновление';
+  String get updateMirrorsPending => isEn
+      ? 'Release portal & mirrors are being prepared'
+      : 'Портал релизов и зеркала подключаются';
+  String get copiedValue => isEn ? 'Copied' : 'Скопировано';
+  String get openAboutTooltip => isEn ? 'About FrierenVPN App' : 'О программе';
   String get urlSchemes => isEn ? 'Auto-import Links' : 'Ссылки автоимпорта';
   String get urlSchemesSubtitle => isEn
       ? 'Open links directly from browser & Telegram'

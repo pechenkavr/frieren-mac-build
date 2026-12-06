@@ -15,6 +15,20 @@ import 'widgets/country_flag.dart';
 
 final databaseProvider = Provider<AppDatabase>((ref) => AppDatabase());
 
+String currentPlatformKey() {
+  if (Platform.isAndroid) return 'android';
+  if (Platform.isLinux) return 'linux';
+  if (Platform.isMacOS) return 'macos';
+  return 'windows';
+}
+
+String currentOsDisplayName() {
+  if (Platform.isAndroid) return 'Android';
+  if (Platform.isLinux) return 'Linux';
+  if (Platform.isMacOS) return 'macOS';
+  return 'Windows';
+}
+
 final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 enum ProcessStage { idle, running, success, error }
@@ -384,8 +398,8 @@ class VpnController {
         content: Text(
           'На устройстве уже запущено стороннее VPN/прокси подключение:\n\n'
           '$details\n\n'
-          'Оно может перехватывать трафик или мешать работе FrierenVPN. '
-          'Отключить его и включить FrierenVPN?',
+          'Оно может перехватывать трафик или мешать работе FrierenVPN App. '
+          'Отключить его и включить FrierenVPN App?',
         ),
         actions: [
           TextButton(
@@ -456,7 +470,7 @@ class VpnController {
       final profile =
           await _db.getActiveRoutingProfile(subscriptionId: node.subscriptionId);
       final rules = await _db.getRulesForProfile(profile.id);
-      final platform = Platform.isAndroid ? 'android' : 'windows';
+      final platform = currentPlatformKey();
       final perAppIds = settings.perAppMode == 'off'
           ? <String>[]
           : await _db.getSelectedPerAppIdentifiers(platform, settings.perAppMode);
@@ -576,7 +590,7 @@ class VpnController {
           final pa = parsed['per_app'] as Map<String, dynamic>?;
           final mode = (pa?['mode'] as String?) ?? 'bypass';
           final ids = (pa?['identifiers'] as List<dynamic>? ?? []).cast<String>();
-          final platform = Platform.isAndroid ? 'android' : 'windows';
+          final platform = currentPlatformKey();
           await _ref.read(settingsProvider.notifier).update({'per_app_mode': mode});
           for (final id in ids) {
             await _db.togglePerAppRule(
@@ -609,7 +623,7 @@ class VpnController {
     _banner.start('Загружаю подписку...');
     try {
       final settings = await _db.getSettings();
-      final osName = Platform.isAndroid ? 'Android' : 'Windows';
+      final osName = currentOsDisplayName();
       final res = await _backend.fetchSubscription(
         url: url,
         sendHwid: forceHwid || settings.sendHwidDefault,

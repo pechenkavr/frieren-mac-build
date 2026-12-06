@@ -294,10 +294,12 @@ type DownloadProgress struct {
 	Error      string  `json:"error,omitempty"`
 }
 
-// CoreVersionInfo describes embedded core, Xray-core, and geo asset versions/status.
+// CoreVersionInfo describes embedded core, Xray-core, TUN driver, and geo asset versions/status.
 type CoreVersionInfo struct {
 	Version       string `json:"version"`
 	XrayVersion   string `json:"xray_version"`
+	TunVersion    string `json:"tun_version,omitempty"`
+	OsInfo        string `json:"os_info,omitempty"`
 	GeoDir        string `json:"geo_dir,omitempty"`
 	GeoIPExists   bool   `json:"geoip_exists"`
 	GeoSiteExists bool   `json:"geosite_exists"`

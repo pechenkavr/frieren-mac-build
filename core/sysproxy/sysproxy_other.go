@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build android
 
 package sysproxy
 
@@ -7,7 +7,7 @@ func Enable(httpPort int) error {
 	return nil
 }
 
-// Disable is a no-op on non-desktop platforms.
+// Disable is a no-op on Android.
 func Disable() error {
 	return nil
 }

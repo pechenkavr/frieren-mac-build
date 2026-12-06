@@ -41,7 +41,7 @@
                     android:layout_weight="1"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="FrierenVPN"
+                    android:text="FrierenVPN App"
                     android:textColor="@color/frieren_notif_text_primary"
                     android:textSize="14sp"
                     android:textStyle="bold" />

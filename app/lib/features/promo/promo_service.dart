@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -55,7 +54,7 @@ final promoItemsProvider = FutureProvider<List<PromoItem>>((ref) async {
   }
 
   try {
-    final os = Platform.isAndroid ? 'android' : 'windows';
+    final os = currentPlatformKey();
     final resp = await http
         .get(Uri.parse('$endpoint?platform=$os'))
         .timeout(const Duration(seconds: 4));
@@ -148,7 +147,7 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
   const NoSubscriptionPromoCard({super.key, this.compact = false});
 
   static const String telegramBotUrl = 'https://t.me/FrierenVPN_bot';
-  static const String websiteUrl = ''; // TODO: вставить URL сайта FrierenVPN, когда будет готов
+  static const String websiteUrl = 'https://download.frieren.lol';
 
   void _openWebsite(WidgetRef ref, AppStrings sStr) {
     if (websiteUrl.isEmpty) {
@@ -219,7 +218,9 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
             ),
             const SizedBox(width: 6),
             IconButton.outlined(
-              tooltip: sStr.isEn ? 'Website (soon)' : 'Сайт (скоро)',
+              tooltip: websiteUrl.isNotEmpty
+                  ? websiteUrl
+                  : (sStr.isEn ? 'Website (soon)' : 'Сайт (скоро)'),
               style: IconButton.styleFrom(
                 padding: const EdgeInsets.all(7),
                 minimumSize: const Size(34, 34),
@@ -358,7 +359,9 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
                   onPressed: () => _openWebsite(ref, sStr),
                   icon: Icon(Icons.public_rounded, size: 15, color: tokens.mutedText),
                   label: Text(
-                    sStr.isEn ? 'Website (soon)' : 'Сайт (скоро)',
+                    websiteUrl.isNotEmpty
+                        ? (sStr.isEn ? 'Website' : 'Сайт')
+                        : (sStr.isEn ? 'Website (soon)' : 'Сайт (скоро)'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 12, color: tokens.mutedText),

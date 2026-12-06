@@ -1,20 +1,21 @@
-# FrierenVPN — Полная документация проекта (Architecture & Handoff Guide)
+# FrierenVPN App — Полная документация проекта (Architecture & Handoff Guide)
 
-Этот документ описывает устройство монорепозитория **FrierenVPN** (`frieren_app/`), контракты между Flutter UI и Go-ядром Xray, схему БД, реализованные функции и список шагов для продолжения работы (включая сборку и отладку **Android**). Документ можно передавать в новую сессию как исчерпывающий контекст по проекту.
+Этот документ описывает устройство монорепозитория **FrierenVPN App** (`frieren_app/`), контракты между Flutter UI и Go-ядром Xray, схему БД, реализованные функции, портал загрузок (`site/`) и пайплайн сборки под все 4 платформы. Документ можно передавать в новую сессию как исчерпывающий контекст по проекту.
 
 ---
 
 ## 1. Обзор и технологический стек
 
-**FrierenVPN** — кроссплатформенный VPN/Xray-клиент (Windows и Android) в тематике *Frieren: Beyond Journey's End* с поддержкой импорта подписок и ссылок форматов **Happ** (`vless`, `vmess`, `trojan`, `ss`, `hy2`, `socks`, raw Xray JSON, `frierenvpn://`, `happ://`).
+**FrierenVPN App** (версия `1.0.0-beta`) — открытый кроссплатформенный VPN/Xray-клиент от сервиса FrierenVPN (**Windows**, **Android**, **Linux**, **macOS**) с поддержкой импорта подписок и ссылок любых VPN-провайдеров и формата **Happ** (`vless`, `vmess`, `trojan`, `ss`, `hy2`, `socks`, raw Xray JSON, `frierenvpn://`, `happ://`).
 
 | Слой | Технологии | Расположение |
 | :--- | :--- | :--- |
 | **UI & состояние** | Flutter (Dart `>=3.4.0`), `flutter_riverpod ^2.6.1`, `sqflite` / `sqflite_common_ffi` | `app/lib/` |
 | **Сетевое ядро** | Go `1.26.3`, `github.com/xtls/xray-core v1.260327.0`, `tun2socks/v2 v2.7.0` | `core/` |
-| **Windows-рантайм** | Фоновая/консольная служба `frieren-service.exe` + `wintun.dll` + WinINet system proxy | `core/cmd/service/`, `core/tun/tun_windows.go`, `core/sysproxy/` |
-| **Android-рантайм** | Kotlin `FrierenVpnService` (`VpnService`) + `MainActivity` + `FrierenTileService` + `gomobile` (`libfrierencore.aar`) | `app/android/app/src/main/kotlin/vpn/frieren/app/`, `core/cmd/mobile/` |
+| **Desktop-рантайм** | Фоновая/консольная служба `frieren-service` (`wintun.dll` на Win, `frieren0` на Linux, `utun` на macOS) + sysproxy | `core/cmd/service/`, `core/tun/`, `core/sysproxy/` |
+| **Android-рантайм** | Kotlin `FrierenVpnService` (`VpnService`) + `MainActivity` + `FrierenTileService` + `gomobile` (`libfrierencore.aar`, 16KB) | `app/android/app/src/main/kotlin/vpn/frieren/app/`, `core/cmd/mobile/` |
 | **Десктоп-оболочка** | `window_manager`, `tray_manager`, `app_links` | `app/lib/main.dart` |
+| **Портал и деплой** | Статика + Canvas Motion (`download.frieren.lol`), Docker `nginx:1.27-alpine` + `caddy:2-alpine` (`updates.frieren.lol`) | `site/` |
 
 ---
 
@@ -24,13 +25,16 @@
 frieren_app/
 ├── .gitea/workflows/
 │   ├── ci-core-and-tests.yml         # CI: go vet + go test -race и flutter analyze + flutter test
-│   └── release-build.yml             # Релизный workflow
+│   └── release-build.yml             # Однокнопочный релиз-workflow (Windows .exe, Android .apk, Linux .deb, macOS .dmg + rsync)
 ├── assets/geo/                       # Папка под локальные geoip.dat / geosite.dat (качаются в runtime в AppSupport/geo)
 ├── scripts/
 │   ├── build_core.ps1                # Сборка Windows frieren-service.exe и Android libfrierencore.aar (-Windows / -Android / -All / -IncludeEmulator, 16KB page-aligned)
-│   └── update_xray.ps1               # Обновление github.com/xtls/xray-core, тесты Go и пересборка бинарников (-WithGeo / -All)
+│   ├── update_xray.ps1               # Обновление github.com/xtls/xray-core, тесты Go и пересборка бинарников (-WithGeo / -All)
+│   ├── generate_release_manifest.py  # Генерация updates/versions.json и updates/mirrors.json со SHA-256
+│   └── sync_mirror.sh                # Cron-синк зеркал с updates.frieren.lol с проверкой SHA-256
+├── site/                             # Сайт download.frieren.lol + Docker-стек (Dockerfile, docker-compose.yml, Caddy + Nginx, DEPLOY_RU.md)
 ├── installer/windows/
-│   └── frieren_vpn.iss               # InnoSetup скрипт установщика Windows
+│   └── frieren_vpn.iss               # InnoSetup скрипт установщика FrierenVPN App (.exe)
 ├── core/                             # Go-ядро (module frieren.vpn/core)
 │   ├── cmd/
 │   │   ├── service/                  # Windows TCP JSON-RPC служба (127.0.0.1:47912)
@@ -54,7 +58,7 @@ frieren_app/
     │                                 # frieren_connected_throne.png, frieren_mimic_error.png, frieren_chibi_smol.jpg
     ├── android/app/src/main/         # Kotlin (MainActivity, FrierenVpnService, FrierenTileService) + XML-шторка/ресурсы
     ├── windows/                      # C++/Win32 runner
-    ├── test/frieren_theme_test.dart  # 7 widget & unit тестов (темы, AppStrings, Hero, Settings, Banner, Promo, CountryFlag)
+    ├── test/frieren_theme_test.dart  # 14 widget & unit тестов (темы, AppStrings, Hero, About, UpdateController, Banner, Promo, CountryFlag)
     └── lib/
         ├── main.dart                 # Точка входа, окно/трей Windows, навигация (_MainShell), TickerMode + lifecycle
         ├── app/

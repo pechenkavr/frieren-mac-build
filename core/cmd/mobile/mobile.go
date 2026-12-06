@@ -3,6 +3,7 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -201,6 +202,8 @@ func CoreVersion() string {
 	b, _ := json.Marshal(types.CoreVersionInfo{
 		Version:       "1.0.0",
 		XrayVersion:   xraycore.Version(),
+		TunVersion:    "tun2socks v2.7.0; VpnService",
+		OsInfo:        runtime.GOOS + " " + runtime.GOARCH,
 		GeoDir:        geoDir,
 		GeoIPExists:   ipOk,
 		GeoSiteExists: siteOk,

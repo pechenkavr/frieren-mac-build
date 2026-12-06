@@ -92,7 +92,7 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
     try {
       final db = ref.read(databaseProvider);
       final settings = await db.getSettings();
-      final platform = Platform.isAndroid ? 'android' : 'windows';
+      final platform = currentPlatformKey();
       final mode = settings.perAppMode == 'off' ? 'bypass' : settings.perAppMode;
       final selected = await db.getSelectedPerAppIdentifiers(platform, mode);
       final apps = await ref.read(backendProvider).getInstalledApps();
@@ -547,7 +547,9 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
                             prefixIcon: const Icon(Icons.search_rounded),
                             hintText: Platform.isWindows
                                 ? (s.isEn ? 'Search process (.exe)...' : 'Поиск процесса (.exe)...')
-                                : (s.isEn ? 'Search app...' : 'Поиск приложения...'),
+                                : (Platform.isLinux || Platform.isMacOS)
+                                    ? (s.isEn ? 'Search process...' : 'Поиск процесса...')
+                                    : (s.isEn ? 'Search app...' : 'Поиск приложения...'),
                             isDense: true,
                           ),
                         ),
@@ -573,8 +575,7 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
                                 ? null
                                 : (checked) async {
                                     final mode = settings!.perAppMode;
-                                    final platform =
-                                        Platform.isAndroid ? 'android' : 'windows';
+                                    final platform = currentPlatformKey();
                                     await ref.read(databaseProvider).togglePerAppRule(
                                           platform: platform,
                                           mode: mode,

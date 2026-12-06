@@ -510,7 +510,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   isEn: sStr.isEn,
                 ),
 
-                if (Platform.isWindows) ...[
+                if (Platform.isWindows ||
+                    Platform.isLinux ||
+                    Platform.isMacOS) ...[
                   const SizedBox(height: 8),
                   MotionSegmentedBar(
                     labels: const ['TUN', 'Proxy'],

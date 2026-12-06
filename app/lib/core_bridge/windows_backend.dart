@@ -51,10 +51,17 @@ class WindowsVpnBackend implements VpnBackend {
     }
 
     final exePath = _findCoreServiceBinary();
+    final binName = Platform.isWindows ? 'frieren-service.exe' : 'frieren-service';
     if (exePath == null) {
       throw Exception(
-        'Не найден frieren-service.exe. Соберите ядро (scripts/build_core.ps1 -Windows).',
+        'Не найден $binName. Соберите ядро FrierenVPN для текущей ОС.',
       );
+    }
+
+    if (!Platform.isWindows) {
+      try {
+        Process.runSync('chmod', ['+x', exePath]);
+      } catch (_) {}
     }
 
     _spawnedCore = await Process.start(
@@ -76,19 +83,21 @@ class WindowsVpnBackend implements VpnBackend {
 
   String? _findCoreServiceBinary() {
     final appDir = p.dirname(Platform.resolvedExecutable);
+    final binName = Platform.isWindows ? 'frieren-service.exe' : 'frieren-service';
     final candidates = <String>[
       if (_appSupportDir.isNotEmpty)
-        p.join(_appSupportDir, 'core', 'frieren-service.exe'),
-      p.join(appDir, 'core', 'frieren-service.exe'),
-      p.join(appDir, 'frieren-service.exe'),
-      p.join(Directory.current.path, 'core', 'build', 'frieren-service.exe'),
-      p.join(Directory.current.parent.path, 'core', 'build', 'frieren-service.exe'),
+        p.join(_appSupportDir, 'core', binName),
+      p.join(appDir, 'core', binName),
+      p.join(p.dirname(appDir), 'Resources', 'core', binName),
+      p.join(appDir, binName),
+      p.join(Directory.current.path, 'core', 'build', binName),
+      p.join(Directory.current.parent.path, 'core', 'build', binName),
     ];
 
     var dir = Directory(appDir);
     for (var i = 0; i < 7; i++) {
-      candidates.add(p.join(dir.path, 'core', 'build', 'frieren-service.exe'));
-      candidates.add(p.join(dir.path, 'frieren_app', 'core', 'build', 'frieren-service.exe'));
+      candidates.add(p.join(dir.path, 'core', 'build', binName));
+      candidates.add(p.join(dir.path, 'frieren_app', 'core', 'build', binName));
       final parent = dir.parent;
       if (parent.path == dir.path) break;
       dir = parent;
@@ -366,17 +375,33 @@ class WindowsVpnBackend implements VpnBackend {
 
   @override
   Future<List<InstalledAppInfo>> getInstalledApps() async {
-    final result = await Process.run('tasklist', ['/FO', 'CSV', '/NH']);
+    if (Platform.isWindows) {
+      final result = await Process.run('tasklist', ['/FO', 'CSV', '/NH']);
+      if (result.exitCode != 0) return [];
+      final seen = <String>{};
+      final apps = <InstalledAppInfo>[];
+      for (final line in LineSplitter.split(result.stdout.toString())) {
+        final parts = line.split('","');
+        if (parts.isEmpty) continue;
+        final exe = parts[0].replaceAll('"', '').trim();
+        if (exe.isEmpty || !exe.toLowerCase().endsWith('.exe')) continue;
+        if (seen.add(exe.toLowerCase())) {
+          apps.add(InstalledAppInfo(identifier: exe, name: exe));
+        }
+      }
+      apps.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      return apps;
+    }
+
+    final result = await Process.run('ps', ['-eo', 'comm=']);
     if (result.exitCode != 0) return [];
     final seen = <String>{};
     final apps = <InstalledAppInfo>[];
     for (final line in LineSplitter.split(result.stdout.toString())) {
-      final parts = line.split('","');
-      if (parts.isEmpty) continue;
-      final exe = parts[0].replaceAll('"', '').trim();
-      if (exe.isEmpty || !exe.toLowerCase().endsWith('.exe')) continue;
-      if (seen.add(exe.toLowerCase())) {
-        apps.add(InstalledAppInfo(identifier: exe, name: exe));
+      final proc = p.basename(line.trim());
+      if (proc.isEmpty) continue;
+      if (seen.add(proc.toLowerCase())) {
+        apps.add(InstalledAppInfo(identifier: proc, name: proc));
       }
     }
     apps.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));

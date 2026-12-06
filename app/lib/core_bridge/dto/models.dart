@@ -205,17 +205,23 @@ class GeoStatusDto {
 class CoreVersionDto {
   final String version;
   final String xrayVersion;
+  final String tunVersion;
+  final String osInfo;
   final GeoStatusDto geoStatus;
 
   const CoreVersionDto({
     this.version = '1.0.0',
     this.xrayVersion = '',
+    this.tunVersion = '',
+    this.osInfo = '',
     this.geoStatus = const GeoStatusDto(),
   });
 
   factory CoreVersionDto.fromJson(Map<String, dynamic> json) => CoreVersionDto(
         version: json['version'] as String? ?? '1.0.0',
         xrayVersion: json['xray_version'] as String? ?? '',
+        tunVersion: json['tun_version'] as String? ?? '',
+        osInfo: json['os_info'] as String? ?? '',
         geoStatus: GeoStatusDto.fromJson(json),
       );
 }

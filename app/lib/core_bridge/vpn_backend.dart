@@ -48,7 +48,7 @@ abstract class VpnBackend {
     if (Platform.isAndroid) {
       return AndroidVpnBackend();
     }
-    if (Platform.isWindows) {
+    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       return WindowsVpnBackend();
     }
     return StubVpnBackend();

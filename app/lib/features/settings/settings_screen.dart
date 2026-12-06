@@ -8,6 +8,8 @@ import '../../app/providers.dart';
 import '../../app/theme/frieren_theme.dart';
 import '../../app/widgets/motion_primitives.dart';
 import '../../core_bridge/dto/models.dart';
+import '../about/about_screen.dart';
+import '../about/app_update_service.dart';
 
 class SettingsScreen extends ConsumerWidget {
   final VoidCallback? onOpenRouting;
@@ -322,60 +324,40 @@ class SettingsScreen extends ConsumerWidget {
               children: [
                 ListTile(
                   dense: true,
-                  title: Text(sStr.urlSchemes),
+                  leading: Icon(
+                    Icons.info_outline_rounded,
+                    size: 18,
+                    color: tokens.mutedText,
+                  ),
+                  title: Text(sStr.aboutApp),
                   subtitle: Text(
-                    sStr.urlSchemesSubtitle,
+                    'FrierenVPN App ${FrierenAppMeta.appVersionDisplay}',
                     style: TextStyle(fontSize: 11, color: tokens.mutedText),
                   ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final scheme in const ['frierenvpn://', 'happ://']) ...[
-                        Container(
-                          margin: const EdgeInsets.only(left: 4),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 7, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: tokens.subtleSurface,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: tokens.cardBorder),
-                          ),
-                          child: Text(
-                            scheme,
-                            style: TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 10.5,
-                              color: tokens.manaViolet,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  onTap: () {
-                    ref.read(processBannerProvider.notifier).complete(
-                          sStr.isEn
-                              ? 'Supports frierenvpn:// and happ:// links for one-tap import'
-                              : 'Поддерживаются ссылки frierenvpn:// и happ:// для импорта в один тап',
-                          autoHide: const Duration(seconds: 4),
-                        );
-                  },
-                ),
-                ListTile(
-                  dense: true,
-                  title: Text(sStr.version),
                   trailing: Consumer(
                     builder: (_, r, __) {
-                      final info = r.watch(coreVersionProvider).valueOrNull;
-                      final xray = (info?.xrayVersion.isNotEmpty ?? false)
-                          ? 'Xray ${info!.xrayVersion}'
-                          : 'Xray + tun2socks';
-                      return Text(
-                        '${info?.version ?? '1.0.0'} ($xray)',
-                        style: TextStyle(fontSize: 12, color: tokens.mutedText),
+                      final hasUpdate = r.watch(
+                        appUpdateProvider.select((u) => u.hasUpdate),
+                      );
+                      return Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (hasUpdate)
+                            Container(
+                              width: 7,
+                              height: 7,
+                              margin: const EdgeInsets.only(right: 8),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: tokens.staffGold,
+                              ),
+                            ),
+                          const Icon(Icons.chevron_right_rounded, size: 18),
+                        ],
                       );
                     },
                   ),
+                  onTap: () => AboutScreen.open(context),
                 ),
               ],
             ),

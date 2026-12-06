@@ -16,6 +16,8 @@ import 'app/widgets/cosmic_backdrop.dart';
 import 'app/widgets/motion_primitives.dart';
 import 'app/widgets/process_banner.dart';
 import 'core_bridge/dto/models.dart';
+import 'features/about/about_screen.dart';
+import 'features/about/app_update_service.dart';
 import 'features/diagnostics/diagnostics_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/routing/routing_screen.dart';
@@ -31,7 +33,7 @@ Future<void> main() async {
       size: Size(1160, 760),
       minimumSize: Size(440, 620),
       center: true,
-      title: 'FrierenVPN',
+      title: 'FrierenVPN App',
     );
     await windowManager.waitUntilReadyToShow(options, () async {
       await windowManager.show();
@@ -56,11 +58,14 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
   StreamSubscription<Uri>? _linkSub;
   String _lastTraySig = '';
 
+  static bool get _isDesktop =>
+      Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+
   @override
   void initState() {
     super.initState();
     _bootstrap();
-    if (Platform.isWindows) {
+    if (_isDesktop) {
       _traySubs.addAll([
         ref.listenManual(vpnStatusProvider, (_, __) => unawaited(_rebuildTrayMenu())),
         ref.listenManual(
@@ -91,7 +96,7 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
       });
     }
 
-    if (Platform.isWindows) {
+    if (_isDesktop) {
       trayManager.addListener(this);
       windowManager.addListener(this);
       await windowManager.setPreventClose(true);
@@ -104,8 +109,12 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
 
   Future<void> _setupTray() async {
     try {
-      await trayManager.setIcon('assets/icons/app_icon.ico');
-      await trayManager.setToolTip('FrierenVPN');
+      await trayManager.setIcon(
+        Platform.isWindows
+            ? 'assets/icons/app_icon.ico'
+            : 'assets/icons/app_icon.jpg',
+      );
+      await trayManager.setToolTip('FrierenVPN App');
       await _rebuildTrayMenu();
     } catch (_) {}
   }
@@ -116,7 +125,7 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
     List<ServerNodeModel>? nodes,
     int? activeNodeId,
   }) async {
-    if (!Platform.isWindows) return;
+    if (!_isDesktop) return;
     final st = status ??
         ref.read(vpnStatusProvider).valueOrNull ??
         const VpnStatusDto(state: VpnConnectionState.disconnected);
@@ -178,8 +187,8 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
     try {
       await trayManager.setToolTip(
         isConnected && activeNode != null
-            ? 'FrierenVPN — ${activeNode.name}'
-            : 'FrierenVPN',
+            ? 'FrierenVPN App — ${activeNode.name}'
+            : 'FrierenVPN App',
       );
       await trayManager.setContextMenu(Menu(items: [
         MenuItem(key: 'status', label: statusLabel, disabled: true),
@@ -195,7 +204,7 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
           submenu: Menu(items: serverMenuItems),
         ),
         MenuItem.separator(),
-        MenuItem(key: 'show', label: 'Открыть FrierenVPN'),
+        MenuItem(key: 'show', label: 'Открыть FrierenVPN App'),
         MenuItem(key: 'exit', label: 'Выход'),
       ]));
     } catch (_) {}
@@ -269,7 +278,7 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
 
   @override
   void onWindowClose() async {
-    if (Platform.isWindows) {
+    if (_isDesktop) {
       await windowManager.hide();
     }
   }
@@ -281,7 +290,7 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
     }
     _traySubs.clear();
     _linkSub?.cancel();
-    if (Platform.isWindows) {
+    if (_isDesktop) {
       trayManager.removeListener(this);
       windowManager.removeListener(this);
     }
@@ -297,7 +306,7 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
     return FrierenLocaleScope(
       lang: localeStr,
       child: MaterialApp(
-        title: 'FrierenVPN',
+        title: 'FrierenVPN App',
         navigatorKey: appNavigatorKey,
         debugShowCheckedModeBanner: false,
         scaffoldMessengerKey: _scaffoldKey,
@@ -370,6 +379,7 @@ class _MainShellState extends ConsumerState<_MainShell>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final tokens = Theme.of(context).extension<FrierenThemeTokens>()!;
     final s = AppStrings.of(context);
+    final hasUpdate = ref.watch(appUpdateProvider.select((u) => u.hasUpdate));
 
     final pages = [
       HomeScreen(
@@ -401,7 +411,7 @@ class _MainShellState extends ConsumerState<_MainShell>
     ];
 
     final titles = [
-      'FrierenVPN',
+      'FrierenVPN App',
       s.titleSubs,
       s.titleRouting,
       s.titleMonitor,
@@ -533,6 +543,52 @@ class _MainShellState extends ConsumerState<_MainShell>
         ],
       ),
       actions: [
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: Tooltip(
+            message: s.openAboutTooltip,
+            child: MotionPressScale(
+              pressedScale: 0.92,
+              onTap: () => AboutScreen.open(context),
+              child: Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: tokens.subtleSurface,
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(
+                    color: hasUpdate
+                        ? tokens.staffGold.withValues(alpha: 0.65)
+                        : tokens.cardBorder,
+                  ),
+                ),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Icon(
+                      Icons.info_outline_rounded,
+                      size: 16,
+                      color: hasUpdate ? Colors.white : tokens.mutedText,
+                    ),
+                    if (hasUpdate)
+                      Positioned(
+                        right: 4,
+                        top: 4,
+                        child: Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: tokens.staffGold,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
         AnimatedContainer(
           duration: fastDur,
           curve: FrierenMotion.easeOutCrisp,
@@ -774,7 +830,7 @@ class _LaunchStarburstOverlayState extends State<LaunchStarburstOverlay>
                             child: Transform.scale(
                               scale: titleScale,
                               child: Text(
-                                'FrierenVPN',
+                                'FrierenVPN App',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 40,
