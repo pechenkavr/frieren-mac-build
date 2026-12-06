@@ -3,6 +3,11 @@ name: CI - Core & Flutter Tests
 on:
   push:
     branches: ["main", "master", "develop"]
+    paths:
+      - "core/**"
+      - "app/lib/**"
+      - "app/test/**"
+      - "app/pubspec.yaml"
   pull_request:
   workflow_dispatch:
 
