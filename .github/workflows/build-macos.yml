@@ -38,11 +38,31 @@ jobs:
           lipo -create -output build/frieren-service build/frieren-service-arm64 build/frieren-service-amd64
           chmod +x build/frieren-service
 
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+      - name: Cache Flutter SDK
+        uses: actions/cache@v4
         with:
-          channel: "stable"
-          cache: true
+          path: ~/flutter
+          key: flutter-macos-stable-v2
+
+      - name: Setup Flutter
+        run: |
+          if [ ! -x "$HOME/flutter/bin/flutter" ]; then
+            rm -rf "$HOME/flutter"
+            git clone --depth 1 --branch stable https://github.com/flutter/flutter.git "$HOME/flutter"
+          fi
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/flutter/bin:$PATH"
+          flutter config --no-analytics --enable-macos-desktop
+          for attempt in 1 2 3; do
+            if flutter precache --macos; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep 5
+          done
+          flutter --version
 
       - name: Build macOS .dmg Installer
         working-directory: app
@@ -90,7 +110,7 @@ jobs:
           DMG_FILE="$(find . -maxdepth 1 -name 'FrierenVPN-App-*.dmg' | head -n1)"
 
           mkdir -p ~/.ssh updates_out
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
 
           scp -P "${UPDATES_PORT}" -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/versions.json" updates_out/versions.json || true

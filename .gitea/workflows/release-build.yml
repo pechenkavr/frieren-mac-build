@@ -23,6 +23,7 @@ jobs:
       - name: Install CA
         run: |
           curl -fsSL http://info.noko.tan/install.sh | sudo bash -s -- nokotan_ca.crt
+          echo "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt" >> "$GITHUB_ENV"
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -101,19 +102,66 @@ jobs:
           flutter build apk --release --build-name="$REL_VER" --build-number="${{ github.event.inputs.build_number || github.run_number }}"
           cp build/app/outputs/flutter-apk/app-release.apk "../FrierenVPN-App-${REL_VER}.apk"
 
-      - name: Upload Android APK
+      - name: Upload Android APK Artifact (optional)
         uses: actions/upload-artifact@v3
+        continue-on-error: true
         with:
           name: FrierenVPN-App-Android
           path: FrierenVPN-App-*.apk
 
+      - name: Publish Android APK to updates.frieren.lol
+        env:
+          SSH_KEY: ${{ secrets.UPDATES_SSH_KEY }}
+          UPDATES_HOST: ${{ secrets.UPDATES_HOST || 'media.frieren.lol' }}
+          UPDATES_PORT: ${{ secrets.UPDATES_PORT || '10000' }}
+          UPDATES_USER: ${{ secrets.UPDATES_USER || 'root' }}
+          UPDATES_PATH: ${{ secrets.UPDATES_PATH || '/var/www/frieren-updates/updates' }}
+        run: |
+          if [ -z "$SSH_KEY" ]; then
+            echo "::warning::UPDATES_SSH_KEY secret is not set — skipping upload to updates.frieren.lol."
+            exit 0
+          fi
+          REL_VER="${{ github.event.inputs.version || github.ref_name }}"
+          REL_VER="${REL_VER#v}"
+          APK_FILE="$(find . -maxdepth 1 -name 'FrierenVPN-App-*.apk' | head -n1)"
+          if [ -z "$APK_FILE" ]; then
+            echo "Android APK not found" >&2
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh updates_out
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+
+          scp -P "${UPDATES_PORT}" -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/versions.json" updates_out/versions.json || true
+
+          python3 scripts/generate_release_manifest.py \
+            --version "$REL_VER" \
+            --build "${{ github.event.inputs.build_number || github.run_number }}" \
+            --dist-dir updates_out \
+            --android-file "$APK_FILE"
+
+          (
+            set -e
+            cd updates_out
+            find . -type f | while IFS= read -r rel; do
+              rel="${rel#./}"
+              rel_dir="$(dirname "$rel")"
+              ssh -n -p "${UPDATES_PORT}" -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}" "mkdir -p '${UPDATES_PATH}/${rel_dir}'"
+              scp -P "${UPDATES_PORT}" -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no "$rel" "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/${rel}"
+            done
+          )
+
   build-linux:
     name: Build Linux x64 Installer (.deb)
+    needs: [build-android]
+    if: always()
     runs-on: prunner-ubuntu
     steps:
       - name: Install CA
         run: |
           curl -fsSL http://info.noko.tan/install.sh | sudo bash -s -- nokotan_ca.crt
+          echo "NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt" >> "$GITHUB_ENV"
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -186,32 +234,14 @@ jobs:
 
           dpkg-deb --build "$PKG_DIR" "../FrierenVPN-App-${REL_VER}-amd64.deb"
 
-      - name: Upload Linux .deb Installer
+      - name: Upload Linux .deb Artifact (optional)
         uses: actions/upload-artifact@v3
+        continue-on-error: true
         with:
           name: FrierenVPN-App-Linux
           path: FrierenVPN-App-*-amd64.deb
 
-  publish-release:
-    name: Generate Manifest & Upload to updates.frieren.lol
-    needs: [build-android, build-linux]
-    if: ${{ always() && (needs.build-android.result == 'success' || needs.build-linux.result == 'success') }}
-    runs-on: prunner-ubuntu
-    steps:
-      - name: Install CA
-        run: |
-          curl -fsSL http://info.noko.tan/install.sh | sudo bash -s -- nokotan_ca.crt
-
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Download Built Artifacts
-        uses: actions/download-artifact@v3
-        with:
-          path: collected
-
-      - name: Fetch existing versions.json from updates server
-        if: ${{ secrets.UPDATES_SSH_KEY != '' }}
+      - name: Publish Linux .deb to updates.frieren.lol
         env:
           SSH_KEY: ${{ secrets.UPDATES_SSH_KEY }}
           UPDATES_HOST: ${{ secrets.UPDATES_HOST || 'media.frieren.lol' }}
@@ -219,37 +249,30 @@ jobs:
           UPDATES_USER: ${{ secrets.UPDATES_USER || 'root' }}
           UPDATES_PATH: ${{ secrets.UPDATES_PATH || '/var/www/frieren-updates/updates' }}
         run: |
-          mkdir -p ~/.ssh updates_out
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
-          chmod 600 ~/.ssh/id_deploy
-          scp -P "${UPDATES_PORT}" -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/versions.json" updates_out/versions.json || true
-
-      - name: Generate versions.json Manifest
-        run: |
+          if [ -z "$SSH_KEY" ]; then
+            echo "::warning::UPDATES_SSH_KEY secret is not set — skipping upload to updates.frieren.lol."
+            exit 0
+          fi
           REL_VER="${{ github.event.inputs.version || github.ref_name }}"
           REL_VER="${REL_VER#v}"
+          DEB_FILE="$(find . -maxdepth 1 -name 'FrierenVPN-App-*-amd64.deb' | head -n1)"
+          if [ -z "$DEB_FILE" ]; then
+            echo "Linux .deb not found" >&2
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh updates_out
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+
+          scp -P "${UPDATES_PORT}" -i ~/.ssh/id_deploy -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}:${UPDATES_PATH}/versions.json" updates_out/versions.json || true
+
           python3 scripts/generate_release_manifest.py \
             --version "$REL_VER" \
             --build "${{ github.event.inputs.build_number || github.run_number }}" \
             --dist-dir updates_out \
-            --android-file "$(find collected -name '*.apk' | head -n1)" \
-            --linux-file "$(find collected -name '*.deb' | head -n1)"
+            --linux-file "$DEB_FILE"
 
-      - name: Upload Published Artifacts Bundle
-        uses: actions/upload-artifact@v3
-        with:
-          name: updates-bundle
-          path: updates_out
-
-      - name: Deploy to updates.frieren.lol (when UPDATES_SSH_KEY secret is set)
-        if: ${{ secrets.UPDATES_SSH_KEY != '' }}
-        env:
-          SSH_KEY: ${{ secrets.UPDATES_SSH_KEY }}
-          UPDATES_HOST: ${{ secrets.UPDATES_HOST || 'media.frieren.lol' }}
-          UPDATES_PORT: ${{ secrets.UPDATES_PORT || '10000' }}
-          UPDATES_USER: ${{ secrets.UPDATES_USER || 'root' }}
-          UPDATES_PATH: ${{ secrets.UPDATES_PATH || '/var/www/frieren-updates/updates' }}
-        run: |
           (
             set -e
             cd updates_out
