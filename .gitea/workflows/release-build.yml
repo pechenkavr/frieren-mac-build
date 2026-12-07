@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.35 or 1.0.35-beta)"
+        description: "Release version (e.g. 1.0.36 or 1.0.36-beta)"
         required: true
-        default: "1.0.35"
+        default: "1.0.36"
       build_number:
         description: "Numeric build number"
         required: true
-        default: "5"
+        default: "100"
 
 jobs:
   build-android:
@@ -93,14 +93,75 @@ jobs:
         with:
           channel: "stable"
 
+      - name: Prepare Persistent Android Release Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'frieren' }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SSH_KEY: ${{ secrets.UPDATES_SSH_KEY }}
+          UPDATES_HOST: ${{ secrets.UPDATES_HOST || 'media.frieren.lol' }}
+          UPDATES_PORT: ${{ secrets.UPDATES_PORT || '10000' }}
+          UPDATES_USER: ${{ secrets.UPDATES_USER || 'root' }}
+        run: |
+          set -e
+          KS_FILE="/tmp/frieren-release.jks"
+          rm -f "$KS_FILE"
+
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$KS_FILE"
+            echo "ANDROID_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${KEY_PASS:-$KEYSTORE_PASS}" >> "$GITHUB_ENV"
+            echo "Loaded persistent Android release keystore from CI secrets."
+          elif [ -n "$SSH_KEY" ]; then
+            mkdir -p ~/.ssh
+            printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/id_signing
+            chmod 600 ~/.ssh/id_signing
+            SIGN_DIR="/root/.frieren-signing"
+            if scp -P "${UPDATES_PORT}" -i ~/.ssh/id_signing -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}:${SIGN_DIR}/frieren-release.jks" "$KS_FILE" 2>/dev/null && \
+               scp -P "${UPDATES_PORT}" -i ~/.ssh/id_signing -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}:${SIGN_DIR}/keystore.env" /tmp/frieren-keystore.env 2>/dev/null; then
+              # shellcheck disable=SC1091
+              . /tmp/frieren-keystore.env
+              echo "Loaded existing persistent Android release keystore from ${UPDATES_HOST}."
+            else
+              PASS="$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)"
+              ALIAS="frieren"
+              keytool -genkeypair -v -keystore "$KS_FILE" -storetype PKCS12 \
+                -alias "$ALIAS" -keyalg RSA -keysize 2048 -validity 36500 \
+                -storepass "$PASS" -keypass "$PASS" \
+                -dname "CN=FrierenVPN App, OU=Release, O=FrierenVPN, L=Internet, S=Net, C=US"
+              printf 'PASS=%s\nALIAS=%s\n' "$PASS" "$ALIAS" > /tmp/frieren-keystore.env
+              ssh -p "${UPDATES_PORT}" -i ~/.ssh/id_signing -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}" "mkdir -p '${SIGN_DIR}' && chmod 700 '${SIGN_DIR}'"
+              scp -P "${UPDATES_PORT}" -i ~/.ssh/id_signing -o StrictHostKeyChecking=no "$KS_FILE" "${UPDATES_USER}@${UPDATES_HOST}:${SIGN_DIR}/frieren-release.jks"
+              scp -P "${UPDATES_PORT}" -i ~/.ssh/id_signing -o StrictHostKeyChecking=no /tmp/frieren-keystore.env "${UPDATES_USER}@${UPDATES_HOST}:${SIGN_DIR}/keystore.env"
+              ssh -p "${UPDATES_PORT}" -i ~/.ssh/id_signing -o StrictHostKeyChecking=no "${UPDATES_USER}@${UPDATES_HOST}" "chmod 600 '${SIGN_DIR}/frieren-release.jks' '${SIGN_DIR}/keystore.env'"
+              echo "Generated new persistent Android release keystore and saved to ${UPDATES_HOST}."
+            fi
+            rm -f /tmp/frieren-keystore.env ~/.ssh/id_signing
+            echo "ANDROID_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=${ALIAS:-frieren}" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No persistent Android keystore configured; APK will use ephemeral debug key."
+          fi
+
       - name: Build Android APK
         working-directory: app
         run: |
           REL_VER="${{ github.event.inputs.version || github.ref_name }}"
           REL_VER="${REL_VER#v}"
+          BUILD_NUM="${{ github.event.inputs.build_number }}"
+          if [ -z "$BUILD_NUM" ]; then
+            BUILD_NUM="$((100 + ${{ github.run_number }}))"
+          fi
+          echo "EFFECTIVE_BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
           flutter pub get
-          flutter build apk --release --build-name="$REL_VER" --build-number="${{ github.event.inputs.build_number || github.run_number }}"
+          flutter build apk --release --build-name="$REL_VER" --build-number="$BUILD_NUM"
           cp build/app/outputs/flutter-apk/app-release.apk "../FrierenVPN-App-${REL_VER}.apk"
+          rm -f /tmp/frieren-release.jks
 
       - name: Upload Android APK Artifact (optional)
         uses: actions/upload-artifact@v3
@@ -137,7 +198,7 @@ jobs:
 
           python3 scripts/generate_release_manifest.py \
             --version "$REL_VER" \
-            --build "${{ github.event.inputs.build_number || github.run_number }}" \
+            --build "${EFFECTIVE_BUILD_NUM:-100}" \
             --dist-dir updates_out \
             --android-file "$APK_FILE"
 
@@ -193,9 +254,14 @@ jobs:
         run: |
           REL_VER="${{ github.event.inputs.version || github.ref_name }}"
           REL_VER="${REL_VER#v}"
+          BUILD_NUM="${{ github.event.inputs.build_number }}"
+          if [ -z "$BUILD_NUM" ]; then
+            BUILD_NUM="$((100 + ${{ github.run_number }}))"
+          fi
+          echo "EFFECTIVE_BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
           flutter pub get
           if [ ! -d linux ]; then flutter create --org vpn.frieren --platforms=linux .; fi
-          flutter build linux --release --build-name="$REL_VER" --build-number="${{ github.event.inputs.build_number || github.run_number }}"
+          flutter build linux --release --build-name="$REL_VER" --build-number="$BUILD_NUM"
 
           PKG_DIR="../deb_pkg"
           mkdir -p "$PKG_DIR/DEBIAN" "$PKG_DIR/opt/frieren-vpn-app/core" "$PKG_DIR/usr/bin" "$PKG_DIR/usr/share/applications" "$PKG_DIR/usr/share/pixmaps"
@@ -269,7 +335,7 @@ jobs:
 
           python3 scripts/generate_release_manifest.py \
             --version "$REL_VER" \
-            --build "${{ github.event.inputs.build_number || github.run_number }}" \
+            --build "${EFFECTIVE_BUILD_NUM:-100}" \
             --dist-dir updates_out \
             --linux-file "$DEB_FILE"
 

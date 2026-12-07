@@ -1,4 +1,5 @@
 import java.io.File
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -35,11 +36,41 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val envStore = System.getenv("ANDROID_KEYSTORE_PATH")
+            val envPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            val envAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "frieren"
+            val envKeyPass = System.getenv("ANDROID_KEY_PASSWORD") ?: envPass
+
+            val propsFile = rootProject.file("key.properties")
+            val props = Properties()
+            if (propsFile.exists()) {
+                propsFile.inputStream().use { props.load(it) }
+            }
+
+            if (!envStore.isNullOrBlank() && !envPass.isNullOrBlank() && file(envStore).exists()) {
+                storeFile = file(envStore)
+                storePassword = envPass
+                keyAlias = envAlias
+                keyPassword = envKeyPass
+            } else if (propsFile.exists() && !props.getProperty("storeFile").isNullOrBlank()) {
+                storeFile = file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            val relSigning = signingConfigs.getByName("release")
+            signingConfig = if (relSigning.storeFile != null) {
+                relSigning
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

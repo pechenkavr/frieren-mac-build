@@ -2,7 +2,7 @@
 ; Installs the Flutter app, frieren-service.exe, WinTUN driver, and URI handlers.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.35"
+  #define MyAppVersion "1.0.36"
 #endif
 
 [Setup]
