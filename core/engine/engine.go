@@ -214,8 +214,8 @@ func (e *Engine) Start(req types.StartRequest) error {
 
 	e.ensureGeoAssetsLocked(&req)
 
-	if req.TunnelMode == types.TunnelModeTun && req.Tun.FD <= 0 {
-		if req.Tun.OutboundInterface == "" {
+	if req.TunnelMode == types.TunnelModeTun {
+		if req.Tun.FD <= 0 && req.Tun.OutboundInterface == "" {
 			if det, ok := e.tun.(OutboundInterfaceDetector); ok {
 				if physIf := det.DetectOutboundInterface(); physIf != "" {
 					if _, ifErr := net.InterfaceByName(physIf); ifErr == nil {
@@ -442,8 +442,8 @@ func (e *Engine) stopLocked() error {
 
 func (e *Engine) statsLoop(ctx context.Context, inst *core.Instance) {
 	const (
-		activeInterval = time.Second
-		idleInterval   = 3 * time.Second
+		activeInterval = 2 * time.Second
+		idleInterval   = 4 * time.Second
 	)
 	currentInterval := activeInterval
 	ticker := time.NewTicker(currentInterval)
@@ -491,7 +491,7 @@ func (e *Engine) statsLoop(ctx context.Context, inst *core.Instance) {
 
 			if rxBps == 0 && txBps == 0 && !directChanged {
 				idleTicks++
-				if idleTicks >= 5 && currentInterval != idleInterval {
+				if idleTicks >= 3 && currentInterval != idleInterval {
 					currentInterval = idleInterval
 					ticker.Reset(currentInterval)
 				}
@@ -575,15 +575,40 @@ func (e *Engine) preResolveTunHostsLocked(parent context.Context, req *types.Sta
 		dnsCtx, cancel := context.WithTimeout(parent, 3*time.Second)
 		addrs, err := net.DefaultResolver.LookupIPAddr(dnsCtx, h)
 		cancel()
-		if err != nil {
+		var v4s []string
+		if err == nil {
+			for _, a := range addrs {
+				if v4 := a.IP.To4(); v4 != nil {
+					v4s = append(v4s, v4.String())
+				}
+			}
+		}
+		if len(v4s) == 0 {
+			for _, dnsSrv := range []string{"8.8.8.8:53", "77.88.8.8:53", "1.1.1.1:53"} {
+				r := &net.Resolver{
+					PreferGo: true,
+					Dial: func(dCtx context.Context, network, _ string) (net.Conn, error) {
+						return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(dCtx, network, dnsSrv)
+					},
+				}
+				rCtx, rCancel := context.WithTimeout(parent, 2*time.Second)
+				ips, rErr := r.LookupIP(rCtx, "ip4", h)
+				rCancel()
+				if rErr == nil {
+					for _, ip := range ips {
+						if v4 := ip.To4(); v4 != nil {
+							v4s = append(v4s, v4.String())
+						}
+					}
+					if len(v4s) > 0 {
+						break
+					}
+				}
+			}
+		}
+		if len(v4s) == 0 {
 			e.AppendLog("warn", "tun", fmt.Sprintf("Пред-резолв %s не удался: %v", h, err))
 			continue
-		}
-		var v4s []string
-		for _, a := range addrs {
-			if v4 := a.IP.To4(); v4 != nil {
-				v4s = append(v4s, v4.String())
-			}
 		}
 		if len(v4s) > 0 {
 			req.DNS.ResolvedHosts[h] = v4s

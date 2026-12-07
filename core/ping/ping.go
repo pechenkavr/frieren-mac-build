@@ -2,6 +2,7 @@ package ping
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -76,6 +77,7 @@ func Batch(ctx context.Context, req types.PingBatchRequest) types.PingBatchResul
 	var mu sync.Mutex
 	sem := make(chan struct{}, concurrency)
 	var wg sync.WaitGroup
+	var failedRetry []types.NodeTarget
 
 	for _, node := range req.Nodes {
 		wg.Add(1)
@@ -87,18 +89,73 @@ func Batch(ctx context.Context, req types.PingBatchRequest) types.PingBatchResul
 			entry, ok := entryByID[n.ID]
 			var ms int
 			if !ok {
-				ms = tcpPing(ctx, n.Address, n.Port, timeout, req.DirectInterface)
+				ms = -1
 			} else {
 				ms = measureViaSharedCore(ctx, inst, entry.InboundTag, method, testURL, timeout)
 			}
 			mu.Lock()
 			results[n.ID] = ms
+			if ms < 0 && ok && isHysteriaOutbound(n.OutboundJSON) {
+				failedRetry = append(failedRetry, n)
+			}
 			mu.Unlock()
 		}(node)
 	}
 	wg.Wait()
 
+	// Hysteria2 shares a process-wide client cache keyed by host:port inside Xray;
+	// if multiple nodes contended or stalled during batch burst, verify failed ones sequentially.
+	for _, n := range failedRetry {
+		if ctx.Err() != nil {
+			break
+		}
+		if ms := measureSingleIsolated(ctx, n, resolvedHosts, req.DirectInterface, req.AllowInsecure, method, testURL, timeout); ms > 0 {
+			results[n.ID] = ms
+		}
+	}
+
 	return types.PingBatchResult{Results: results}
+}
+
+func isHysteriaOutbound(raw json.RawMessage) bool {
+	var ob map[string]any
+	if err := json.Unmarshal(raw, &ob); err != nil {
+		return false
+	}
+	p, _ := ob["protocol"].(string)
+	return strings.EqualFold(p, "hysteria") || strings.EqualFold(p, "hysteria2")
+}
+
+func measureSingleIsolated(
+	ctx context.Context,
+	n types.NodeTarget,
+	resolvedHosts map[string][]string,
+	directIf string,
+	allowInsecure bool,
+	method, testURL string,
+	timeout time.Duration,
+) int {
+	subTimeout := timeout
+	if subTimeout > 5*time.Second {
+		subTimeout = 5 * time.Second
+	}
+	subCtx, cancel := context.WithTimeout(ctx, subTimeout+time.Second)
+	defer cancel()
+
+	xrayCfg, entries, err := configbuilder.LoadMultiOutboundPingConfig([]types.NodeTarget{n}, resolvedHosts, directIf, allowInsecure)
+	if err != nil || len(entries) == 0 {
+		return -1
+	}
+	inst, err := core.New(xrayCfg)
+	if err != nil {
+		return -1
+	}
+	if err := inst.Start(); err != nil {
+		_ = inst.Close()
+		return -1
+	}
+	defer inst.Close()
+	return measureViaSharedCore(subCtx, inst, entries[0].InboundTag, method, testURL, subTimeout)
 }
 
 func runTCPBatch(
@@ -149,7 +206,7 @@ func measureViaSharedCore(
 
 	client := &http.Client{Transport: tr, Timeout: timeout}
 
-	// Request 1 warms up the proxy + TLS tunnel; Request 2 measures single HTTP RTT.
+	// Request 1 warms up the proxy + TLS/QUIC tunnel; Request 2 refines HTTP RTT with a short cap.
 	req1, err := http.NewRequestWithContext(ctx, method, testURL, nil)
 	if err != nil {
 		return -1
@@ -162,16 +219,26 @@ func measureViaSharedCore(
 	_ = resp1.Body.Close()
 	coldMs := int(time.Since(t1).Milliseconds())
 
-	if req2, err := http.NewRequestWithContext(ctx, method, testURL, nil); err == nil {
-		t2 := time.Now()
-		if resp2, err2 := client.Do(req2); err2 == nil {
-			_ = resp2.Body.Close()
-			warmMs := int(time.Since(t2).Milliseconds())
-			if warmMs < 1 {
-				warmMs = 1
+	warmTimeout := timeout / 2
+	if warmTimeout > 2500*time.Millisecond {
+		warmTimeout = 2500 * time.Millisecond
+	}
+	if warmTimeout >= 800*time.Millisecond {
+		warmCtx, warmCancel := context.WithTimeout(ctx, warmTimeout)
+		req2, err2 := http.NewRequestWithContext(warmCtx, method, testURL, nil)
+		if err2 == nil {
+			t2 := time.Now()
+			if resp2, doErr := client.Do(req2); doErr == nil {
+				_ = resp2.Body.Close()
+				warmCancel()
+				warmMs := int(time.Since(t2).Milliseconds())
+				if warmMs < 1 {
+					warmMs = 1
+				}
+				return warmMs
 			}
-			return warmMs
 		}
+		warmCancel()
 	}
 	if coldMs < 1 {
 		coldMs = 1
@@ -181,20 +248,6 @@ func measureViaSharedCore(
 
 func preResolveHosts(ctx context.Context, testURL string, nodes []types.NodeTarget, directIf string) map[string][]string {
 	hosts := map[string][]string{}
-	var resolver *net.Resolver
-	if currentProtector() != nil || directIf != "" {
-		d := newDirectDialer(3*time.Second, directIf)
-		resolver = &net.Resolver{
-			PreferGo: true,
-			Dial: func(dialCtx context.Context, network, address string) (net.Conn, error) {
-				target := address
-				if currentProtector() != nil {
-					target = "1.1.1.1:53"
-				}
-				return d.DialContext(dialCtx, network, target)
-			},
-		}
-	}
 	candidates := []string{}
 	if u, err := url.Parse(testURL); err == nil && u.Hostname() != "" {
 		candidates = append(candidates, u.Hostname())
@@ -204,6 +257,8 @@ func preResolveHosts(ctx context.Context, testURL string, nodes []types.NodeTarg
 			candidates = append(candidates, n.Address)
 		}
 	}
+
+	unique := make([]string, 0, len(candidates))
 	seen := map[string]struct{}{}
 	for _, raw := range candidates {
 		h := strings.TrimSpace(raw)
@@ -217,29 +272,140 @@ func preResolveHosts(ctx context.Context, testURL string, nodes []types.NodeTarg
 		if net.ParseIP(h) != nil {
 			continue
 		}
-		var (
-			ips []net.IP
-			err error
-		)
-		if resolver != nil {
-			ips, err = resolver.LookupIP(ctx, "ip4", h)
-		} else {
-			ips, err = net.LookupIP(h)
-		}
-		if err != nil {
-			continue
-		}
-		var v4s []string
-		for _, ip := range ips {
-			if v4 := ip.To4(); v4 != nil {
-				v4s = append(v4s, v4.String())
+		unique = append(unique, h)
+	}
+	if len(unique) == 0 {
+		return hosts
+	}
+
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for _, host := range unique {
+		wg.Add(1)
+		go func(h string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			v4s := resolveHostIPv4Multi(ctx, h, directIf)
+			if len(v4s) > 0 {
+				mu.Lock()
+				hosts[h] = v4s
+				mu.Unlock()
+			}
+		}(host)
+	}
+	wg.Wait()
+	return hosts
+}
+
+func resolveHostIPv4Multi(ctx context.Context, host, directIf string) []string {
+	d := newDirectDialer(2*time.Second, directIf)
+
+	// 1. Try system / default resolver first (fastest when OS DNS works).
+	if currentProtector() == nil && directIf == "" {
+		sysCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		ips, err := net.DefaultResolver.LookupIP(sysCtx, "ip4", host)
+		cancel()
+		if err == nil {
+			if out := ipsToV4Strings(ips); len(out) > 0 {
+				return out
 			}
 		}
-		if len(v4s) > 0 {
-			hosts[h] = v4s
+	}
+
+	// 2. Try multiple direct UDP resolvers (avoids single-server ISP blocks on 1.1.1.1:53).
+	for _, dnsAddr := range []string{"8.8.8.8:53", "77.88.8.8:53", "1.1.1.1:53"} {
+		if ctx.Err() != nil {
+			break
+		}
+		r := &net.Resolver{
+			PreferGo: true,
+			Dial: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+				return d.DialContext(dialCtx, network, dnsAddr)
+			},
+		}
+		uCtx, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
+		ips, err := r.LookupIP(uCtx, "ip4", host)
+		cancel()
+		if err == nil {
+			if out := ipsToV4Strings(ips); len(out) > 0 {
+				return out
+			}
 		}
 	}
-	return hosts
+
+	// 3. Fallback: direct HTTPS DoH JSON resolution using literal resolver IPs (bypasses UDP/53 blocks and /etc/resolv.conf).
+	for _, ep := range []struct {
+		ipAddr string
+		reqURL string
+		host   string
+	}{
+		{"8.8.8.8:443", "https://dns.google/resolve?name=" + url.QueryEscape(host) + "&type=A", "dns.google"},
+		{"1.1.1.1:443", "https://cloudflare-dns.com/dns-query?name=" + url.QueryEscape(host) + "&type=A", "cloudflare-dns.com"},
+	} {
+		if ctx.Err() != nil {
+			break
+		}
+		tr := &http.Transport{
+			DialContext: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
+				return d.DialContext(dialCtx, network, ep.ipAddr)
+			},
+		}
+		client := &http.Client{Transport: tr, Timeout: 2500 * time.Millisecond}
+		hReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, ep.reqURL, nil)
+		hReq.Host = ep.host
+		hReq.Header.Set("Accept", "application/dns-json")
+		resp, err := client.Do(hReq)
+		if err == nil {
+			var parsed struct {
+				Answer []struct {
+					Type int    `json:"type"`
+					Data string `json:"data"`
+				} `json:"Answer"`
+			}
+			_ = json.NewDecoder(resp.Body).Decode(&parsed)
+			_ = resp.Body.Close()
+			tr.CloseIdleConnections()
+			var out []string
+			for _, ans := range parsed.Answer {
+				if ans.Type == 1 {
+					if ip := net.ParseIP(strings.TrimSpace(ans.Data)); ip != nil && ip.To4() != nil {
+						out = append(out, ip.To4().String())
+					}
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+		} else {
+			tr.CloseIdleConnections()
+		}
+	}
+
+	// 4. Last-resort OS fallback on Android/other if direct resolvers timed out.
+	sysCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if ips, err := net.DefaultResolver.LookupIP(sysCtx, "ip4", host); err == nil {
+		return ipsToV4Strings(ips)
+	}
+	return nil
+}
+
+func ipsToV4Strings(ips []net.IP) []string {
+	var out []string
+	seen := map[string]struct{}{}
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil {
+			s := v4.String()
+			if _, ok := seen[s]; !ok {
+				seen[s] = struct{}{}
+				out = append(out, s)
+			}
+		}
+	}
+	return out
 }
 
 func tcpPing(ctx context.Context, host string, port int, timeout time.Duration, directIf string) int {

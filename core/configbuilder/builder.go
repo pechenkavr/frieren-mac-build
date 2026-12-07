@@ -36,6 +36,7 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 	}
 	proxyOutbound["tag"] = "proxy"
 	normalizeOutbound(proxyOutbound)
+	replaceOutboundHostWithResolvedIP(proxyOutbound, req.DNS.ResolvedHosts)
 
 	// Strip allowInsecure from JSON (removed in Xray 26 JSON parser after 2026-06-01);
 	// LoadXrayConfig applies AllowInsecure on the protobuf tls.Config instead.
@@ -179,7 +180,7 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 
 	if !req.Advanced.DisableLog {
 		cfg["log"] = map[string]any{
-			"loglevel": "info",
+			"loglevel": "warning",
 		}
 		cfg["inbounds"] = inbounds
 		injectStatsAndPolicy(cfg)
@@ -250,26 +251,28 @@ func LoadMultiOutboundPingConfig(
 		normalizeOutbound(ob)
 		allowIns := allowInsecure || outboundHasAllowInsecure(n.OutboundJSON)
 		stripAllowInsecure(ob)
+		replaceOutboundHostWithResolvedIP(ob, resolvedHosts)
 
 		inTag := fmt.Sprintf("ping-in-%d", i)
 		outTag := fmt.Sprintf("ping-out-%d", i)
 		ob["tag"] = outTag
-		ds := ""
-		if directIf != "" {
-			ds = "UseIPv4"
-		}
-		setOutboundSockopt(ob, directIf, ds, "")
+		setOutboundSockopt(ob, directIf, "UseIPv4", "")
 		setOutboundTCPNoDelay(ob)
+
+		normBytes, err := json.Marshal(ob)
+		if err != nil {
+			continue
+		}
 
 		// Validate individually so one malformed node never breaks the batch.
 		singleReq := types.StartRequest{
 			NodeID:       n.ID,
 			TunnelMode:   types.TunnelModeSystemProxy,
-			OutboundJSON: n.OutboundJSON,
+			OutboundJSON: normBytes,
 			Routing:      types.RoutingConfig{GlobalProxy: true},
 			DNS: types.DnsConfig{
 				RemoteType:    "DoU",
-				RemoteIP:      "1.1.1.1",
+				RemoteIP:      "8.8.8.8",
 				DomesticIP:    "77.88.8.8",
 				ResolvedHosts: resolvedHosts,
 			},
@@ -335,12 +338,24 @@ func LoadMultiOutboundPingConfig(
 // to Xray 26's supported outbound JSON format.
 func normalizeOutbound(ob map[string]any) {
 	proto, _ := ob["protocol"].(string)
-	if !strings.EqualFold(proto, "hysteria2") {
+	if !strings.EqualFold(proto, "hysteria2") && !strings.EqualFold(proto, "hysteria") {
 		return
 	}
 	settings, _ := ob["settings"].(map[string]any)
 	addr, _ := settings["address"].(string)
 	port := settings["port"]
+	if pStr, ok := port.(string); ok {
+		var pNum int
+		if _, err := fmt.Sscanf(strings.TrimSpace(pStr), "%d", &pNum); err == nil && pNum > 0 {
+			port = pNum
+		}
+	}
+	if strings.EqualFold(proto, "hysteria") {
+		if settings != nil {
+			settings["port"] = port
+		}
+		return
+	}
 	password, _ := settings["password"].(string)
 	sni, _ := settings["sni"].(string)
 	if sni == "" {
@@ -408,6 +423,45 @@ func normalizeOutbound(ob map[string]any) {
 
 func setOutboundInterface(ob map[string]any, ifName string) {
 	setOutboundSockopt(ob, ifName, "", "")
+}
+
+// replaceOutboundHostWithResolvedIP substitutes a pre-resolved IPv4 for UDP-heavy protocols
+// like Hysteria while preserving TLS serverName so net.ResolveUDPAddr never stalls on mobile DNS.
+func replaceOutboundHostWithResolvedIP(ob map[string]any, resolved map[string][]string) {
+	if ob == nil || len(resolved) == 0 {
+		return
+	}
+	proto, _ := ob["protocol"].(string)
+	if !strings.EqualFold(proto, "hysteria") && !strings.EqualFold(proto, "hysteria2") {
+		return
+	}
+	settings, _ := ob["settings"].(map[string]any)
+	if settings == nil {
+		return
+	}
+	addr, _ := settings["address"].(string)
+	addr = strings.TrimSpace(addr)
+	if addr == "" || net.ParseIP(addr) != nil {
+		return
+	}
+	ips := resolved[addr]
+	if len(ips) == 0 {
+		return
+	}
+	ss, _ := ob["streamSettings"].(map[string]any)
+	if ss == nil {
+		ss = map[string]any{}
+		ob["streamSettings"] = ss
+	}
+	tlsCfg, _ := ss["tlsSettings"].(map[string]any)
+	if tlsCfg == nil {
+		tlsCfg = map[string]any{}
+		ss["tlsSettings"] = tlsCfg
+	}
+	if sn, _ := tlsCfg["serverName"].(string); strings.TrimSpace(sn) == "" {
+		tlsCfg["serverName"] = addr
+	}
+	settings["address"] = ips[0]
 }
 
 func setOutboundSockopt(ob map[string]any, ifName, domainStrategy, dialerProxy string) {

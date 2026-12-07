@@ -682,7 +682,11 @@ class VpnController {
           geositeUrl: geositeUrl,
           geoipUrl: geoipUrl,
         );
-        if (geoStatus.needsUpdate) {
+        final missingGeoFiles = !geoStatus.geoipExists || !geoStatus.geositeExists;
+        // On refresh (existingSubId != null), do not re-download geo databases if valid ones already exist on disk.
+        final shouldDownloadGeo = missingGeoFiles ||
+            (existingSubId == null && geoStatus.needsUpdate);
+        if (shouldDownloadGeo) {
           _banner.update('Подписка сохранена, скачиваю Geo-базы...');
           await _backend.updateGeoFiles(
             geositeUrl: geositeUrl,

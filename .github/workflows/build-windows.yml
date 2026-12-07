@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.2 or 1.0.2-beta)"
+        description: "Release version (e.g. 1.0.3 or 1.0.3-beta)"
         required: true
-        default: "1.0.2"
+        default: "1.0.3"
       build_number:
         description: "Numeric build number"
         required: true
-        default: "3"
+        default: "4"
 
 jobs:
   build-windows:
@@ -39,7 +39,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path build | Out-Null
           go mod tidy
-          go build -ldflags="-s -w" -o build\frieren-service.exe ./cmd/service
+          go build -ldflags="-s -w -H=windowsgui" -o build\frieren-service.exe ./cmd/service
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
           if (-not (Test-Path build\wintun.dll)) {

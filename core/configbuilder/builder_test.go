@@ -226,3 +226,29 @@ func TestLegacyHysteria2NormalizationAndTunSockopt(t *testing.T) {
 		t.Fatalf("system_proxy mode must disable fakedns")
 	}
 }
+
+func TestLoadMultiOutboundPingConfigHysteriaResolvedIP(t *testing.T) {
+	hyNode := json.RawMessage(`{
+		"tag": "proxy",
+		"protocol": "hysteria",
+		"settings": {"version": 2, "address": "hy2.example.com", "port": 20000},
+		"streamSettings": {
+			"network": "hysteria",
+			"security": "tls",
+			"hysteriaSettings": {"version": 2, "auth": "secret", "udphop": {"ports": "20000-20010", "interval": 30}},
+			"tlsSettings": {"alpn": ["h3"], "allowInsecure": true}
+		}
+	}`)
+	cfg, entries, err := LoadMultiOutboundPingConfig(
+		[]types.NodeTarget{{ID: 10, Address: "hy2.example.com", Port: 20000, OutboundJSON: hyNode}},
+		map[string][]string{"hy2.example.com": {"9.9.9.9"}},
+		"",
+		false,
+	)
+	if err != nil {
+		t.Fatalf("LoadMultiOutboundPingConfig failed: %v", err)
+	}
+	if len(entries) != 1 || cfg == nil || len(cfg.Outbound) != 1 {
+		t.Fatalf("expected 1 ping entry/outbound, got entries=%d", len(entries))
+	}
+}

@@ -96,3 +96,45 @@ func TestParseDeepLinksRoutingAndEncrypted(t *testing.T) {
 		t.Fatalf("expected HWID_MISMATCH error, got %+v", r4)
 	}
 }
+
+func TestParseExtendedProtocolsAndEdgeCases(t *testing.T) {
+	// Hysteria2 with port hopping & hysteria:// scheme + remark '+' preservation
+	hyHop, err := ParseNodeURI("hysteria://pw%2B1@hy.example.com:20000-30000/?insecure=true&sni=cdn.example.com#Turbo+Node")
+	if err != nil {
+		t.Fatalf("hy2 port hop failed: %v", err)
+	}
+	if hyHop.Port != 20000 || hyHop.Name != "Turbo+Node" {
+		t.Fatalf("unexpected hyHop node: %+v", hyHop)
+	}
+	var hyOb map[string]any
+	_ = json.Unmarshal(hyHop.OutboundJSON, &hyOb)
+	hySS := hyOb["streamSettings"].(map[string]any)
+	hySet := hySS["hysteriaSettings"].(map[string]any)
+	if hySet["udphop"] == nil {
+		t.Fatalf("expected udphop config on port range")
+	}
+
+	// VLESS with allowInsecure=true and HTTP/2 transport (h2)
+	vlessH2, err := ParseNodeURI("vless://11111111-1111-1111-1111-111111111111@h2.example.com:443?type=h2&path=%2Fh2&host=h2.example.com&security=tls&allowInsecure=true#DE+H2")
+	if err != nil {
+		t.Fatalf("vless h2 failed: %v", err)
+	}
+	var vOb map[string]any
+	_ = json.Unmarshal(vlessH2.OutboundJSON, &vOb)
+	vSS := vOb["streamSettings"].(map[string]any)
+	if vSS["network"] != "http" {
+		t.Fatalf("expected network http for type=h2, got %v", vSS["network"])
+	}
+	if tlsCfg := vSS["tlsSettings"].(map[string]any); tlsCfg["allowInsecure"] != true {
+		t.Fatalf("expected allowInsecure=true")
+	}
+
+	// WireGuard outbound URI
+	wg, err := ParseNodeURI("wireguard://qO0k8sZ3x1w2v3u4t5s6r7q8p9o0n1m2l3k4j5i6h1A%3D@wg.example.com:51820?publickey=abcDef1234567890abcDef1234567890abcDef1234A%3D&address=10.0.0.2/32&mtu=1400#WG+Node")
+	if err != nil {
+		t.Fatalf("wireguard parse failed: %v", err)
+	}
+	if wg.Protocol != "wireguard" || wg.Port != 51820 {
+		t.Fatalf("unexpected wireguard node: %+v", wg)
+	}
+}

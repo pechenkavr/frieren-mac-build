@@ -386,6 +386,7 @@ func runPingSubprocess(ctx context.Context, req types.PingBatchRequest) (types.P
 		return types.PingBatchResult{}, false
 	}
 	cmd := exec.CommandContext(ctx, exe, "-ping")
+	configureSubprocessCmd(cmd)
 	cmd.Stdin = bytes.NewReader(payload)
 	var out bytes.Buffer
 	cmd.Stdout = &out

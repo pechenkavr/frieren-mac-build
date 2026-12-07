@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"frieren.vpn/core/types"
@@ -51,8 +52,10 @@ func Status(targetDir string) (ipExists, siteExists bool, ipSize, siteSize int64
 	return
 }
 
-// NeedsUpdate returns true when either geo file is missing/empty or the saved
-// .geo_source marker does not match the requested (or default) Geo URLs.
+// NeedsUpdate returns true when either geo file is missing/empty or a caller
+// explicitly specifies custom Geo URLs that differ from the saved .geo_source marker.
+// When no custom URLs are requested and valid geo files already exist on disk,
+// we never clobber them back to defaults (e.g. when adding/refreshing a 3rd-party subscription).
 func NeedsUpdate(targetDir, geositeURL, geoipURL string) bool {
 	if targetDir == "" {
 		return false
@@ -61,11 +64,13 @@ func NeedsUpdate(targetDir, geositeURL, geoipURL string) bool {
 	if !ipOk || !siteOk {
 		return true
 	}
+	hasCustom := strings.TrimSpace(geositeURL) != "" || strings.TrimSpace(geoipURL) != ""
+	if !hasCustom {
+		return false
+	}
 	markerBytes, err := os.ReadFile(filepath.Join(targetDir, ".geo_source"))
 	if err != nil {
-		// Files already exist on disk from an earlier run without a marker:
-		// record/skip re-downloading default sources unless custom URLs are requested.
-		return geositeURL != "" || geoipURL != ""
+		return true
 	}
 	return string(markerBytes) != sourceMarkerValue(geositeURL, geoipURL)
 }

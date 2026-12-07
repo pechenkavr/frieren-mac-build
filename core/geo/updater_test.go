@@ -30,8 +30,13 @@ func TestNeedsUpdateTracksSourceURLs(t *testing.T) {
 		t.Fatal("expected NeedsUpdate=false when files and .geo_source match")
 	}
 
-	// Different URLs -> needs update
+	// Different custom URLs -> needs update
 	if !NeedsUpdate(dir, "https://other.example/site.dat", "https://example.com/ip.dat") {
 		t.Fatal("expected NeedsUpdate=true when subscription geo URL changed")
+	}
+
+	// Empty URLs (3rd-party subscription without routing_profile) must NOT wipe existing valid geo files
+	if NeedsUpdate(dir, "", "") {
+		t.Fatal("expected NeedsUpdate=false when valid geo files exist and no custom URLs are given")
 	}
 }

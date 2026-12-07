@@ -61,8 +61,8 @@ class _FrierenMascotHeroState extends State<FrierenMascotHero>
     final active = TickerMode.valuesOf(context).enabled &&
         !MediaQuery.disableAnimationsOf(context);
     final shouldFloat = active &&
-        (widget.state == VpnConnectionState.connected ||
-            widget.state == VpnConnectionState.connecting);
+        (widget.state == VpnConnectionState.connecting ||
+            widget.state == VpnConnectionState.disconnecting);
     if (shouldFloat) {
       if (!_floatCtrl.isAnimating) {
         _floatCtrl.repeat();

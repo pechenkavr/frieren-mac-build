@@ -343,7 +343,7 @@ class WindowsVpnBackend implements VpnBackend {
       'ping_type': pingType,
       'test_url': testUrl,
       'timeout_ms': 6500,
-      'concurrency': 8,
+      'concurrency': 12,
       'allow_insecure': allowInsecure,
       'nodes': nodes
           .map((n) => {

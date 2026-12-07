@@ -411,28 +411,79 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
                             : null;
                         final hasCustom = (_selectedProfile?.geositeUrl.isNotEmpty ?? false) ||
                             (_selectedProfile?.geoipUrl.isNotEmpty ?? false);
-                        return ListTile(
-                          dense: true,
-                          leading: Icon(
-                            Icons.public_rounded,
-                            color: ready ? tokens.shieldTeal : tokens.staffGold,
-                          ),
-                          title: Text(s.geoAssetsStatus,
-                              style: const TextStyle(fontWeight: FontWeight.w600)),
-                          subtitle: Text(
-                            ready
-                                ? '${s.geoAssetsReady}${sizeMb != null ? ' • $sizeMb MB' : ''}${hasCustom ? ' • ${_selectedProfile!.name}' : ''}'
-                                : s.geoAssetsMissing,
-                            style: TextStyle(fontSize: 11, color: tokens.mutedText),
-                          ),
-                          trailing: OutlinedButton.icon(
-                            onPressed: () => ref.read(vpnControllerProvider).updateGeoFiles(
-                                  geositeUrl: _selectedProfile?.geositeUrl,
-                                  geoipUrl: _selectedProfile?.geoipUrl,
+                        return LayoutBuilder(
+                          builder: (_, box) {
+                            final compact = box.maxWidth < 520;
+                            final infoRow = Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 2),
+                                  child: Icon(
+                                    Icons.public_rounded,
+                                    color: ready ? tokens.shieldTeal : tokens.staffGold,
+                                  ),
                                 ),
-                            icon: const Icon(Icons.download_rounded, size: 16),
-                            label: Text(s.updateGeo),
-                          ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        s.geoAssetsStatus,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w600,
+                                          fontSize: 14,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        ready
+                                            ? '${s.geoAssetsReady}${sizeMb != null ? ' • $sizeMb MB' : ''}${hasCustom ? ' • ${_selectedProfile!.name}' : ''}'
+                                            : s.geoAssetsMissing,
+                                        style: TextStyle(fontSize: 12, color: tokens.mutedText),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                if (!compact) ...[
+                                  const SizedBox(width: 12),
+                                  OutlinedButton.icon(
+                                    onPressed: () => ref.read(vpnControllerProvider).updateGeoFiles(
+                                          geositeUrl: _selectedProfile?.geositeUrl,
+                                          geoipUrl: _selectedProfile?.geoipUrl,
+                                        ),
+                                    icon: const Icon(Icons.download_rounded, size: 16),
+                                    label: Text(s.updateGeo),
+                                  ),
+                                ],
+                              ],
+                            );
+                            if (!compact) {
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                                child: infoRow,
+                              );
+                            }
+                            return Padding(
+                              padding: const EdgeInsets.all(14),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  infoRow,
+                                  const SizedBox(height: 12),
+                                  OutlinedButton.icon(
+                                    onPressed: () => ref.read(vpnControllerProvider).updateGeoFiles(
+                                          geositeUrl: _selectedProfile?.geositeUrl,
+                                          geoipUrl: _selectedProfile?.geoipUrl,
+                                        ),
+                                    icon: const Icon(Icons.download_rounded, size: 16),
+                                    label: Text(s.updateGeo),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
                         );
                       },
                     ),

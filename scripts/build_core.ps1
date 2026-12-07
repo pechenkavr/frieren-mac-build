@@ -26,7 +26,7 @@ try {
         Write-Host "==> Building Windows core service (frieren-service.exe)..."
         $env:GOOS = "windows"
         $env:GOARCH = "amd64"
-        go build -ldflags="-s -w" -o (Join-Path $CoreBuild "frieren-service.exe") ./cmd/service
+        go build -ldflags="-s -w -H=windowsgui" -o (Join-Path $CoreBuild "frieren-service.exe") ./cmd/service
     }
 
     if ($Android) {

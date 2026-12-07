@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.2 or 1.0.2-beta)"
+        description: "Release version (e.g. 1.0.3 or 1.0.3-beta)"
         required: true
-        default: "1.0.2"
+        default: "1.0.3"
       build_number:
         description: "Numeric build number"
         required: true
-        default: "3"
+        default: "4"
 
 jobs:
   build-macos:

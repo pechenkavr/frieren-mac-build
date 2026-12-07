@@ -20,6 +20,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.view.View
@@ -45,7 +46,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
         private const val KEY_CURRENT_NODE_ID = "current_node_id"
         private const val CHANNEL_ID = "frieren_vpn_channel"
         private const val NOTIF_ID = 101
-        private const val STATS_THROTTLE_MS = 1500L
+        private const val STATS_THROTTLE_MS = 3000L
 
         @Volatile
         var stateSink: EventChannel.EventSink? = null
@@ -62,6 +63,8 @@ class FrierenVpnService : VpnService(), CoreCallback {
 
     @Volatile
     private var opGeneration: Long = 0L
+    @Volatile
+    private var isTunnelActive: Boolean = false
     @Volatile
     private var currentState: String = "disconnected"
     @Volatile
@@ -229,6 +232,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
         // Transfer sole FD ownership to Go tun2socks/fdbased via detachFd() so Kotlin never double-closes it.
         val fd = pfd?.detachFd() ?: -1
         if (fd < 0) {
+            isTunnelActive = false
             val errMsg = if (isEn) "Failed to establish TUN interface" else "Не удалось создать TUN-интерфейс"
             currentState = "error"
             onState("""{"state":"error","error_code":"TUN_FAIL","error_message":"$errMsg"}""")
@@ -246,11 +250,13 @@ class FrierenVpnService : VpnService(), CoreCallback {
         tunObj.put("fd", fd)
         req.put("tun", tunObj)
 
+        isTunnelActive = true
         val resRaw = runCatching { Mobile.startVPN(req.toString()) }.getOrElse {
             """{"error":"${it.message ?: "startVPN failed"}"}"""
         }
         val errText = runCatching { JSONObject(resRaw).optString("error", "") }.getOrDefault("")
         if (errText.isNotEmpty() || gen != opGeneration) {
+            isTunnelActive = false
             if (gen != opGeneration) {
                 runCatching { Mobile.stopVPN() }
                 return
@@ -277,6 +283,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
     }
 
     private fun stopTunnelWork(gen: Long) {
+        isTunnelActive = false
         runCatching { Mobile.stopVPN() }
         onState("""{"state":"disconnected"}""")
         mainHandler.post {
@@ -290,6 +297,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
 
     override fun onRevoke() {
         val gen = ++opGeneration
+        isTunnelActive = false
         currentState = "disconnected"
         tunnelExecutor.execute { stopTunnelWork(gen) }
         super.onRevoke()
@@ -297,7 +305,9 @@ class FrierenVpnService : VpnService(), CoreCallback {
 
     override fun onDestroy() {
         opGeneration++
+        isTunnelActive = false
         currentState = "disconnected"
+        runCatching { Mobile.clearCallback() }
         tunnelExecutor.execute { runCatching { Mobile.stopVPN() } }
         super.onDestroy()
     }
@@ -344,7 +354,8 @@ class FrierenVpnService : VpnService(), CoreCallback {
     }
 
     override fun protectSocket(fd: Long): Boolean {
-        return protect(fd.toInt())
+        if (!isTunnelActive) return true
+        return runCatching { protect(fd.toInt()) }.getOrDefault(true)
     }
 
     private fun requestTileRefresh() {
@@ -375,8 +386,14 @@ class FrierenVpnService : VpnService(), CoreCallback {
 
     private fun refreshNotification(force: Boolean) {
         val now = SystemClock.elapsedRealtime()
-        if (!force && (now - lastNotifUpdateMs) < STATS_THROTTLE_MS) {
-            return
+        if (!force) {
+            val pm = getSystemService(PowerManager::class.java)
+            if (pm != null && !pm.isInteractive) {
+                return
+            }
+            if ((now - lastNotifUpdateMs) < STATS_THROTTLE_MS) {
+                return
+            }
         }
         lastNotifUpdateMs = now
         val nm = getSystemService(NotificationManager::class.java)

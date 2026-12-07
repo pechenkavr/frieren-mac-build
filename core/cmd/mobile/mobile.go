@@ -139,6 +139,13 @@ func SetCallback(cb CoreCallback) {
 	cbMu.Unlock()
 }
 
+// ClearCallback removes the active host callback when the VPN service is destroyed.
+func ClearCallback() {
+	cbMu.Lock()
+	appCB = nil
+	cbMu.Unlock()
+}
+
 // SetProgressCallback registers a UI-lifetime callback for download progress events.
 func SetProgressCallback(cb ProgressCallback) {
 	ensureInit()
@@ -235,7 +242,27 @@ func PingBatch(requestJSON string) string {
 	if err := json.Unmarshal([]byte(requestJSON), &req); err != nil {
 		return marshalError(err.Error())
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	perTimeout := time.Duration(req.TimeoutMs) * time.Millisecond
+	if perTimeout <= 0 {
+		perTimeout = 6500 * time.Millisecond
+	}
+	conc := req.Concurrency
+	if conc <= 0 {
+		conc = 10
+	}
+	waves := (len(req.Nodes) + conc - 1) / conc
+	if waves < 1 {
+		waves = 1
+	}
+	// Budget enough time for DNS pre-resolve + all waves without aborting trailing nodes.
+	budget := 8*time.Second + time.Duration(waves)*(perTimeout+2*time.Second)
+	if budget < 35*time.Second {
+		budget = 35 * time.Second
+	}
+	if budget > 75*time.Second {
+		budget = 75 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	res := ping.Batch(ctx, req)
 	b, _ := json.Marshal(res)

@@ -172,7 +172,9 @@ class AndroidVpnBackend implements VpnBackend {
     final ipOk = await ipFile.exists() && await ipFile.length() > 0;
     final siteOk = await siteFile.exists() && await siteFile.length() > 0;
     bool needs = !ipOk || !siteOk;
-    if (!needs) {
+    final hasCustom = (geositeUrl != null && geositeUrl.isNotEmpty) ||
+        (geoipUrl != null && geoipUrl.isNotEmpty);
+    if (!needs && hasCustom) {
       final marker = File(p.join(_geoDir, '.geo_source'));
       if (await marker.exists()) {
         final effSite = (geositeUrl != null && geositeUrl.isNotEmpty)
@@ -184,8 +186,7 @@ class AndroidVpnBackend implements VpnBackend {
         final saved = await marker.readAsString();
         needs = saved != '$effSite|$effIp';
       } else {
-        needs = (geositeUrl != null && geositeUrl.isNotEmpty) ||
-            (geoipUrl != null && geoipUrl.isNotEmpty);
+        needs = true;
       }
     }
     return GeoStatusDto(
@@ -250,7 +251,7 @@ class AndroidVpnBackend implements VpnBackend {
         'ping_type': pingType,
         'test_url': testUrl,
         'timeout_ms': 6500,
-        'concurrency': 8,
+        'concurrency': 10,
         'allow_insecure': allowInsecure,
         'nodes': nodes
             .map((n) => {

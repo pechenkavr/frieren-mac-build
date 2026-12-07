@@ -257,7 +257,7 @@ func ParseJSONNodes(raw string) []types.ParsedNode {
 	return nil
 }
 
-// ParseNodeURI parses a single vless/vmess/trojan/ss/hy2/socks URI into an Xray outbound.
+// ParseNodeURI parses a single vless/vmess/trojan/ss/hy2/socks/wireguard URI into an Xray outbound.
 func ParseNodeURI(uri string) (types.ParsedNode, error) {
 	lower := strings.ToLower(uri)
 	switch {
@@ -271,8 +271,10 @@ func ParseNodeURI(uri string) (types.ParsedNode, error) {
 		return parseShadowsocks(uri)
 	case strings.HasPrefix(lower, "socks://") || strings.HasPrefix(lower, "socks5://"):
 		return parseSocks(uri)
-	case strings.HasPrefix(lower, "hy2://") || strings.HasPrefix(lower, "hysteria2://"):
+	case strings.HasPrefix(lower, "hy2://") || strings.HasPrefix(lower, "hysteria2://") || strings.HasPrefix(lower, "hysteria://"):
 		return parseHysteria2(uri)
+	case strings.HasPrefix(lower, "wireguard://") || strings.HasPrefix(lower, "wg://"):
+		return parseWireGuard(uri)
 	default:
 		return types.ParsedNode{}, fmt.Errorf("unsupported scheme")
 	}
@@ -428,11 +430,19 @@ func parseVMess(raw string) (types.ParsedNode, error) {
 	q := url.Values{}
 	q.Set("type", stringFromAny(cfg["net"], "tcp"))
 	q.Set("security", stringFromAny(cfg["tls"], "none"))
+	q.Set("headerType", stringFromAny(cfg["type"], ""))
 	q.Set("sni", stringFromAny(cfg["sni"], ""))
 	q.Set("host", stringFromAny(cfg["host"], ""))
 	q.Set("path", stringFromAny(cfg["path"], ""))
 	q.Set("fp", stringFromAny(cfg["fp"], ""))
 	q.Set("alpn", stringFromAny(cfg["alpn"], ""))
+	if ins, ok := cfg["allowInsecure"].(bool); ok && ins {
+		q.Set("allowInsecure", "1")
+	} else if insStr, ok := cfg["allowInsecure"].(string); ok && isTruthyParam(insStr) {
+		q.Set("allowInsecure", "1")
+	} else if vc, ok := cfg["verify_cert"].(bool); ok && !vc {
+		q.Set("allowInsecure", "1")
+	}
 
 	outbound := map[string]any{
 		"tag":      "proxy",
@@ -467,20 +477,61 @@ func parseVMess(raw string) (types.ParsedNode, error) {
 }
 
 func parseShadowsocks(raw string) (types.ParsedNode, error) {
+	body := raw[len("ss://"):]
+	frag := ""
+	if idx := strings.Index(body, "#"); idx != -1 {
+		frag = body[idx+1:]
+		body = body[:idx]
+	}
+
+	// Legacy ss://base64(method:pass@host:port) when no '@' is present in the URI body
+	if !strings.Contains(body, "@") {
+		basePart := body
+		if qIdx := strings.Index(basePart, "?"); qIdx != -1 {
+			basePart = basePart[:qIdx]
+		}
+		basePart = strings.TrimSuffix(basePart, "/")
+		decoded, err := decodeBase64Flexible(basePart)
+		if err != nil {
+			return types.ParsedNode{}, err
+		}
+		raw = "ss://" + string(decoded)
+		if frag != "" {
+			raw += "#" + frag
+		}
+	}
+
 	u, err := url.Parse(raw)
 	if err != nil {
 		return types.ParsedNode{}, err
 	}
 	host := u.Hostname()
 	port, _ := strconv.Atoi(u.Port())
-	name := decodeRemark(u.Fragment, host)
+	if host == "" || port <= 0 {
+		return types.ParsedNode{}, fmt.Errorf("invalid shadowsocks server address or port")
+	}
+	name := decodeRemark(nonEmpty(u.Fragment, frag), host)
 
 	var method, password string
 	if u.User != nil {
 		userInfo := u.User.Username()
 		if pass, ok := u.User.Password(); ok {
+			// Plain method:pass (supports SS-2022 where pass already contains Base64 keys/colons)
 			method = userInfo
-			password = pass
+			// Reconstruct full userinfo after first colon in case pass had unescaped ':'
+			if rawAuth := u.User.String(); strings.Contains(rawAuth, ":") {
+				parts := strings.SplitN(rawAuth, ":", 2)
+				if unescMethod, e1 := url.PathUnescape(parts[0]); e1 == nil {
+					method = unescMethod
+				}
+				if unescPass, e2 := url.PathUnescape(parts[1]); e2 == nil {
+					password = unescPass
+				} else {
+					password = pass
+				}
+			} else {
+				password = pass
+			}
 		} else if decoded, err := decodeBase64Flexible(userInfo); err == nil {
 			parts := strings.SplitN(string(decoded), ":", 2)
 			if len(parts) == 2 {
@@ -488,25 +539,8 @@ func parseShadowsocks(raw string) (types.ParsedNode, error) {
 			}
 		}
 	}
-	if host == "" {
-		// Legacy ss://base64(method:pass@host:port)#remark
-		body := strings.TrimPrefix(raw, "ss://")
-		if idx := strings.Index(body, "#"); idx != -1 {
-			name = decodeRemark(body[idx+1:], "")
-			body = body[:idx]
-		}
-		decoded, err := decodeBase64Flexible(body)
-		if err != nil {
-			return types.ParsedNode{}, err
-		}
-		u2, err := url.Parse("ss://" + string(decoded))
-		if err != nil {
-			return types.ParsedNode{}, err
-		}
-		host = u2.Hostname()
-		port, _ = strconv.Atoi(u2.Port())
-		method = u2.User.Username()
-		password, _ = u2.User.Password()
+	if method == "" {
+		return types.ParsedNode{}, fmt.Errorf("invalid shadowsocks credentials")
 	}
 
 	outbound := map[string]any{
@@ -564,7 +598,8 @@ func parseSocks(raw string) (types.ParsedNode, error) {
 }
 
 func parseHysteria2(raw string) (types.ParsedNode, error) {
-	u, err := url.Parse(raw)
+	normalizedRaw, mportFromHost := extractPortRangeBeforeParse(raw)
+	u, err := url.Parse(normalizedRaw)
 	if err != nil {
 		return types.ParsedNode{}, err
 	}
@@ -582,11 +617,22 @@ func parseHysteria2(raw string) (types.ParsedNode, error) {
 		} else {
 			password = u.User.Username()
 		}
+		if unesc, err := url.PathUnescape(password); err == nil {
+			password = unesc
+		}
+	}
+	if password == "" {
+		password = nonEmpty(q.Get("auth"), q.Get("password"))
+	}
+
+	alpnList := []string{"h3"}
+	if alpnParam := strings.TrimSpace(q.Get("alpn")); alpnParam != "" {
+		alpnList = strings.Split(alpnParam, ",")
 	}
 
 	tlsCfg := map[string]any{
-		"serverName": nonEmpty(q.Get("sni"), host),
-		"alpn":       []string{"h3"},
+		"serverName": nonEmpty(q.Get("sni"), nonEmpty(q.Get("peer"), host)),
+		"alpn":       alpnList,
 	}
 	if isTruthyParam(q.Get("insecure")) || isTruthyParam(q.Get("allowInsecure")) || isTruthyParam(q.Get("allow_insecure")) {
 		tlsCfg["allowInsecure"] = true
@@ -595,18 +641,27 @@ func parseHysteria2(raw string) (types.ParsedNode, error) {
 		tlsCfg["fingerprint"] = fp
 	}
 
+	hySettings := map[string]any{
+		"version": 2,
+		"auth":    password,
+	}
+	mport := strings.TrimSpace(nonEmpty(q.Get("mport"), mportFromHost))
+	if strings.Contains(mport, "-") {
+		hySettings["udphop"] = map[string]any{
+			"ports":    mport,
+			"interval": 30,
+		}
+	}
+
 	stream := map[string]any{
-		"network":  "hysteria",
-		"security": "tls",
-		"hysteriaSettings": map[string]any{
-			"version": 2,
-			"auth":    password,
-		},
-		"tlsSettings": tlsCfg,
+		"network":          "hysteria",
+		"security":         "tls",
+		"hysteriaSettings": hySettings,
+		"tlsSettings":      tlsCfg,
 	}
 
 	if strings.EqualFold(q.Get("obfs"), "salamander") {
-		if obfsPwd := q.Get("obfs-password"); obfsPwd != "" {
+		if obfsPwd := nonEmpty(q.Get("obfs-password"), q.Get("obfs_password")); obfsPwd != "" {
 			stream["finalmask"] = map[string]any{
 				"udp": []any{
 					map[string]any{
@@ -637,6 +692,127 @@ func parseHysteria2(raw string) (types.ParsedNode, error) {
 	}, nil
 }
 
+// extractPortRangeBeforeParse normalizes URIs such as hy2://pw@host:20000-30000/?...
+// so Go's url.Parse succeeds with the first port while preserving the hop range.
+func extractPortRangeBeforeParse(raw string) (string, string) {
+	schemeIdx := strings.Index(raw, "://")
+	if schemeIdx == -1 {
+		return raw, ""
+	}
+	rest := raw[schemeIdx+3:]
+	authEnd := strings.Index(rest, "@")
+	hostStart := 0
+	if authEnd != -1 {
+		hostStart = authEnd + 1
+	}
+	pathStart := len(rest)
+	for _, sep := range []string{"/", "?", "#"} {
+		if idx := strings.Index(rest[hostStart:], sep); idx != -1 && hostStart+idx < pathStart {
+			pathStart = hostStart + idx
+		}
+	}
+	hostPort := rest[hostStart:pathStart]
+	colon := strings.LastIndex(hostPort, ":")
+	if colon == -1 {
+		return raw, ""
+	}
+	// Protect IPv6 literal without port like [2001:db8::1]
+	if strings.Contains(hostPort, "]") && colon < strings.Index(hostPort, "]") {
+		return raw, ""
+	}
+	portSpec := hostPort[colon+1:]
+	if !strings.ContainsAny(portSpec, "-,") {
+		return raw, ""
+	}
+	firstPort := ""
+	for _, part := range strings.FieldsFunc(portSpec, func(r rune) bool { return r == '-' || r == ',' }) {
+		if p, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && p > 0 && p <= 65535 {
+			firstPort = strconv.Itoa(p)
+			break
+		}
+	}
+	if firstPort == "" {
+		firstPort = "443"
+	}
+	rebuilt := raw[:schemeIdx+3] + rest[:hostStart+colon+1] + firstPort + rest[pathStart:]
+	return rebuilt, portSpec
+}
+
+func parseWireGuard(raw string) (types.ParsedNode, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return types.ParsedNode{}, err
+	}
+	host := u.Hostname()
+	port, _ := strconv.Atoi(u.Port())
+	if port == 0 {
+		port = 51820
+	}
+	q := u.Query()
+	name := decodeRemark(u.Fragment, host)
+	secretKey := ""
+	if u.User != nil {
+		secretKey = u.User.Username()
+	}
+	if unesc, err := url.PathUnescape(secretKey); err == nil {
+		secretKey = unesc
+	}
+	pubKey := nonEmpty(q.Get("publickey"), q.Get("publicKey"))
+	addrParam := nonEmpty(q.Get("address"), "10.0.0.2/32")
+	var addresses []string
+	for _, a := range strings.Split(addrParam, ",") {
+		if trimmed := strings.TrimSpace(a); trimmed != "" {
+			addresses = append(addresses, trimmed)
+		}
+	}
+	mtu := intFromAny(q.Get("mtu"), 1420)
+	peer := map[string]any{
+		"publicKey": pubKey,
+		"endpoint":  netJoinHostPort(host, port),
+		"allowedIPs": []string{
+			"0.0.0.0/0",
+			"::/0",
+		},
+	}
+	if psk := nonEmpty(q.Get("presharedkey"), q.Get("psk")); psk != "" {
+		peer["preSharedKey"] = psk
+	}
+	settings := map[string]any{
+		"secretKey": secretKey,
+		"address":   addresses,
+		"peers":     []any{peer},
+		"mtu":       mtu,
+	}
+	if resRaw := strings.TrimSpace(q.Get("reserved")); resRaw != "" {
+		var resBytes []int
+		for _, part := range strings.Split(resRaw, ",") {
+			if n, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && n >= 0 && n <= 255 {
+				resBytes = append(resBytes, n)
+			}
+		}
+		if len(resBytes) == 3 {
+			settings["reserved"] = resBytes
+		}
+	}
+	outbound := map[string]any{
+		"tag":      "proxy",
+		"protocol": "wireguard",
+		"settings": settings,
+	}
+	b, _ := json.Marshal(outbound)
+	return types.ParsedNode{
+		Name: name, CountryCode: DetectCountryCode(name), Protocol: "wireguard",
+		Address: host, Port: port, RawURI: raw, OutboundJSON: b,
+	}, nil
+}
+
+func netJoinHostPort(host string, port int) string {
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		return fmt.Sprintf("[%s]:%d", host, port)
+	}
+	return fmt.Sprintf("%s:%d", host, port)
+}
+
 func buildStreamSettings(q url.Values, defaultHost string) map[string]any {
 	network := nonEmpty(q.Get("type"), "tcp")
 	security := nonEmpty(q.Get("security"), "none")
@@ -657,7 +833,7 @@ func buildStreamSettings(q url.Values, defaultHost string) map[string]any {
 		if alpn := q.Get("alpn"); alpn != "" {
 			tlsCfg["alpn"] = strings.Split(alpn, ",")
 		}
-		if q.Get("allowInsecure") == "1" || q.Get("insecure") == "1" {
+		if isTruthyParam(q.Get("allowInsecure")) || isTruthyParam(q.Get("insecure")) || isTruthyParam(q.Get("allow_insecure")) {
 			tlsCfg["allowInsecure"] = true
 		}
 		ss["tlsSettings"] = tlsCfg
@@ -675,6 +851,22 @@ func buildStreamSettings(q url.Values, defaultHost string) map[string]any {
 	}
 
 	switch network {
+	case "tcp":
+		if strings.EqualFold(q.Get("headerType"), "http") {
+			hdr := map[string]any{
+				"type": "http",
+			}
+			reqMap := map[string]any{
+				"path": []string{nonEmpty(q.Get("path"), "/")},
+			}
+			if h := q.Get("host"); h != "" {
+				reqMap["headers"] = map[string]any{
+					"Host": strings.Split(h, ","),
+				}
+			}
+			hdr["request"] = reqMap
+			ss["tcpSettings"] = map[string]any{"header": hdr}
+		}
 	case "ws":
 		ws := map[string]any{"path": nonEmpty(q.Get("path"), "/")}
 		if h := q.Get("host"); h != "" {
@@ -687,6 +879,36 @@ func buildStreamSettings(q url.Values, defaultHost string) map[string]any {
 			grpc["multiMode"] = true
 		}
 		ss["grpcSettings"] = grpc
+	case "h2", "http":
+		ss["network"] = "http"
+		httpSet := map[string]any{
+			"path": nonEmpty(q.Get("path"), "/"),
+		}
+		if h := q.Get("host"); h != "" {
+			httpSet["host"] = strings.Split(h, ",")
+		}
+		ss["httpSettings"] = httpSet
+	case "kcp":
+		kcpSet := map[string]any{}
+		if ht := q.Get("headerType"); ht != "" {
+			kcpSet["header"] = map[string]any{"type": ht}
+		}
+		if seed := q.Get("seed"); seed != "" {
+			kcpSet["seed"] = seed
+		}
+		ss["kcpSettings"] = kcpSet
+	case "quic":
+		quicSet := map[string]any{}
+		if sec := q.Get("quicSecurity"); sec != "" {
+			quicSet["security"] = sec
+		}
+		if key := q.Get("key"); key != "" {
+			quicSet["key"] = key
+		}
+		if ht := q.Get("headerType"); ht != "" {
+			quicSet["header"] = map[string]any{"type": ht}
+		}
+		ss["quicSettings"] = quicSet
 	case "httpupgrade":
 		hu := map[string]any{"path": nonEmpty(q.Get("path"), "/")}
 		if h := q.Get("host"); h != "" {
@@ -859,7 +1081,7 @@ func decodeRemark(frag string, fallback string) string {
 	if frag == "" {
 		return fallback
 	}
-	if unesc, err := url.QueryUnescape(frag); err == nil && unesc != "" {
+	if unesc, err := url.PathUnescape(frag); err == nil && unesc != "" {
 		return unesc
 	}
 	return frag

@@ -311,19 +311,16 @@ class _ManaShieldReactorState extends State<ManaShieldReactor>
         widget.state == VpnConnectionState.disconnecting;
     final isConnected = widget.state == VpnConnectionState.connected;
 
-    // Alive in EVERY state: slow celestial rotation at idle, dynamic orbital spin when active!
-    _orbitCtrl.duration = isConnecting
-        ? const Duration(milliseconds: 1150)
-        : isConnected
-            ? const Duration(milliseconds: 3600)
-            : const Duration(milliseconds: 12000);
-    if (!_orbitCtrl.isAnimating) {
-      _orbitCtrl.repeat();
-    }
-
-    _pulseCtrl.duration = Duration(milliseconds: isConnected ? 1550 : 2600);
-    if (!_pulseCtrl.isAnimating) {
-      _pulseCtrl.repeat(reverse: true);
+    if (isConnecting) {
+      _orbitCtrl.duration = const Duration(milliseconds: 1150);
+      if (!_orbitCtrl.isAnimating) _orbitCtrl.repeat();
+      _pulseCtrl.duration = const Duration(milliseconds: 1550);
+      if (!_pulseCtrl.isAnimating) _pulseCtrl.repeat(reverse: true);
+    } else {
+      // Stop continuous 60/120Hz repaints in steady idle/connected states to protect battery life.
+      _orbitCtrl.stop();
+      _pulseCtrl.stop();
+      _pulseCtrl.value = isConnected ? 0.5 : 0.0;
     }
   }
 

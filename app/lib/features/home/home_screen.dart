@@ -40,12 +40,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final Set<int> _collapsedSubIds = {};
   String _search = '';
   Timer? _sessionTimer;
-  Duration _elapsed = Duration.zero;
+  final ValueNotifier<Duration> _elapsed = ValueNotifier(Duration.zero);
   int? _lastConnectedAt;
 
   @override
   void dispose() {
     _sessionTimer?.cancel();
+    _elapsed.dispose();
     super.dispose();
   }
 
@@ -69,9 +70,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       _lastConnectedAt = null;
       _sessionTimer?.cancel();
       _sessionTimer = null;
-      if (_elapsed != Duration.zero) {
+      if (_elapsed.value != Duration.zero) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) setState(() => _elapsed = Duration.zero);
+          if (mounted) _elapsed.value = Duration.zero;
         });
       }
     }
@@ -82,7 +83,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     if (started == null) return;
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final diff = (nowSec - started).clamp(0, 99999999);
-    setState(() => _elapsed = Duration(seconds: diff));
+    _elapsed.value = Duration(seconds: diff);
   }
 
   Future<void> _onToggle() async {
@@ -462,13 +463,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                   ),
                                 ),
                                 const SizedBox(width: 6),
-                                KineticRollText(
-                                  value: _formatDuration(_elapsed),
-                                  style: const TextStyle(
-                                    fontFamily: 'monospace',
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w800,
-                                    color: Colors.white,
+                                ValueListenableBuilder<Duration>(
+                                  valueListenable: _elapsed,
+                                  builder: (_, d, __) => KineticRollText(
+                                    value: _formatDuration(d),
+                                    style: const TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -1335,7 +1339,7 @@ class _LevitatingThroneHeroState extends State<_LevitatingThroneHero>
     final active = TickerMode.valuesOf(context).enabled &&
         !MediaQuery.disableAnimationsOf(context);
     if (active) {
-      if (!_ctrl.isAnimating) _ctrl.repeat();
+      if (_ctrl.status == AnimationStatus.dismissed) _ctrl.forward();
     } else {
       _ctrl.stop();
     }

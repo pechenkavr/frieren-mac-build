@@ -5,8 +5,8 @@
     Compatible with both Windows PowerShell 5.1 and PowerShell 7+.
 #>
 param(
-    [string]$Version = "1.0.2",
-    [int]$BuildNumber = 3,
+    [string]$Version = "1.0.3",
+    [int]$BuildNumber = 4,
     [string]$HostIp = "media.frieren.lol",
     [int]$Port = 10000,
     [string]$User = "root",
@@ -48,7 +48,7 @@ if (-not $SkipBuild) {
     New-Item -ItemType Directory -Force -Path "build" | Out-Null
     Write-Host "Building frieren-service.exe..." -ForegroundColor Cyan
     go mod tidy
-    go build -ldflags="-s -w" -o "build\frieren-service.exe" ./cmd/service
+    go build -ldflags="-s -w -H=windowsgui" -o "build\frieren-service.exe" ./cmd/service
     if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 
     $WintunPath = Join-Path $Root "core\build\wintun.dll"

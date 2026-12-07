@@ -81,15 +81,16 @@ class _CosmicManaStageState extends State<CosmicManaStage>
       return;
     }
 
-    if (!_loopCtrl.isAnimating) {
-      _loopCtrl.repeat();
-    }
-
     final isConnecting = widget.state == VpnConnectionState.connecting ||
         widget.state == VpnConnectionState.disconnecting;
     if (isConnecting) {
+      if (!_loopCtrl.isAnimating) {
+        _loopCtrl.repeat();
+      }
       _warpCtrl.animateTo(1.0, curve: FrierenMotion.easeOutCrisp);
     } else {
+      // Hold steady starfield in RepaintBoundary during idle/connected to save GPU & battery.
+      _loopCtrl.stop();
       _warpCtrl.animateTo(0.0, curve: FrierenMotion.easeInOutMorph);
     }
   }
@@ -409,15 +410,12 @@ class _LiveRoutePipelineState extends State<LiveRoutePipeline>
   void _sync() {
     final active = TickerMode.valuesOf(context).enabled &&
         !MediaQuery.disableAnimationsOf(context);
-    final flowing = widget.state == VpnConnectionState.connected ||
-        widget.state == VpnConnectionState.connecting;
+    final flowing = widget.state == VpnConnectionState.connecting;
     if (!active || !flowing) {
       _flowCtrl.stop();
       return;
     }
-    _flowCtrl.duration = Duration(
-      milliseconds: widget.state == VpnConnectionState.connecting ? 1400 : 2800,
-    );
+    _flowCtrl.duration = const Duration(milliseconds: 1400);
     if (!_flowCtrl.isAnimating) _flowCtrl.repeat();
   }
 
