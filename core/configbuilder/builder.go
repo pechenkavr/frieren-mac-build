@@ -36,7 +36,8 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 	}
 	proxyOutbound["tag"] = "proxy"
 	normalizeOutbound(proxyOutbound)
-	replaceOutboundHostWithResolvedIP(proxyOutbound, req.DNS.ResolvedHosts)
+	ensureHysteriaQuicParams(proxyOutbound)
+	replaceOutboundHostWithResolvedIP(proxyOutbound, req.DNS.ResolvedHosts, false)
 
 	// Strip allowInsecure from JSON (removed in Xray 26 JSON parser after 2026-06-01);
 	// LoadXrayConfig applies AllowInsecure on the protobuf tls.Config instead.
@@ -251,7 +252,8 @@ func LoadMultiOutboundPingConfig(
 		normalizeOutbound(ob)
 		allowIns := allowInsecure || outboundHasAllowInsecure(n.OutboundJSON)
 		stripAllowInsecure(ob)
-		replaceOutboundHostWithResolvedIP(ob, resolvedHosts)
+		ensureHysteriaQuicParams(ob)
+		replaceOutboundHostWithResolvedIP(ob, resolvedHosts, true)
 
 		inTag := fmt.Sprintf("ping-in-%d", i)
 		outTag := fmt.Sprintf("ping-out-%d", i)
@@ -425,43 +427,128 @@ func setOutboundInterface(ob map[string]any, ifName string) {
 	setOutboundSockopt(ob, ifName, "", "")
 }
 
-// replaceOutboundHostWithResolvedIP substitutes a pre-resolved IPv4 for UDP-heavy protocols
-// like Hysteria while preserving TLS serverName so net.ResolveUDPAddr never stalls on mobile DNS.
-func replaceOutboundHostWithResolvedIP(ob map[string]any, resolved map[string][]string) {
-	if ob == nil || len(resolved) == 0 {
+// ensureHysteriaQuicParams sets disablePathMTUDiscovery on Hysteria2 QUIC transport
+// so large PMTUD UDP probes do not get dropped on 4G/LTE & 464XLAT links.
+func ensureHysteriaQuicParams(ob map[string]any) {
+	if ob == nil {
 		return
 	}
 	proto, _ := ob["protocol"].(string)
 	if !strings.EqualFold(proto, "hysteria") && !strings.EqualFold(proto, "hysteria2") {
 		return
 	}
+	ss, _ := ob["streamSettings"].(map[string]any)
+	if ss == nil {
+		return
+	}
+	fm, _ := ss["finalmask"].(map[string]any)
+	if fm == nil {
+		fm = map[string]any{}
+		ss["finalmask"] = fm
+	}
+	qp, _ := fm["quicParams"].(map[string]any)
+	if qp == nil {
+		qp = map[string]any{}
+		fm["quicParams"] = qp
+	}
+	if _, exists := qp["disablePathMTUDiscovery"]; !exists {
+		qp["disablePathMTUDiscovery"] = true
+	}
+}
+
+// replaceOutboundHostWithResolvedIP substitutes a pre-resolved IP for domains while
+// preserving SNI/Host headers so cellular Android links never fail UDP/Xray DNS lookups.
+func replaceOutboundHostWithResolvedIP(ob map[string]any, resolved map[string][]string, allProtocols bool) {
+	if ob == nil || len(resolved) == 0 {
+		return
+	}
+	proto, _ := ob["protocol"].(string)
+	isHy := strings.EqualFold(proto, "hysteria") || strings.EqualFold(proto, "hysteria2")
+	if !isHy && !allProtocols {
+		return
+	}
 	settings, _ := ob["settings"].(map[string]any)
 	if settings == nil {
 		return
 	}
-	addr, _ := settings["address"].(string)
-	addr = strings.TrimSpace(addr)
-	if addr == "" || net.ParseIP(addr) != nil {
-		return
+
+	preserveDomainMeta := func(origHost string) {
+		ss, _ := ob["streamSettings"].(map[string]any)
+		if ss == nil {
+			return
+		}
+		sec, _ := ss["security"].(string)
+		if strings.EqualFold(sec, "tls") || isHy {
+			tlsCfg, _ := ss["tlsSettings"].(map[string]any)
+			if tlsCfg == nil {
+				tlsCfg = map[string]any{}
+				ss["tlsSettings"] = tlsCfg
+			}
+			if sn, _ := tlsCfg["serverName"].(string); strings.TrimSpace(sn) == "" {
+				tlsCfg["serverName"] = origHost
+			}
+		} else if strings.EqualFold(sec, "reality") {
+			rCfg, _ := ss["realitySettings"].(map[string]any)
+			if rCfg != nil {
+				if sn, _ := rCfg["serverName"].(string); strings.TrimSpace(sn) == "" {
+					rCfg["serverName"] = origHost
+				}
+			}
+		}
+		if ws, ok := ss["wsSettings"].(map[string]any); ok {
+			hdrs, _ := ws["headers"].(map[string]any)
+			if hdrs == nil {
+				if sHdrs, ok2 := ws["headers"].(map[string]string); ok2 {
+					if strings.TrimSpace(sHdrs["Host"]) == "" {
+						sHdrs["Host"] = origHost
+					}
+				} else {
+					ws["headers"] = map[string]any{"Host": origHost}
+				}
+			} else if h, _ := hdrs["Host"].(string); strings.TrimSpace(h) == "" {
+				hdrs["Host"] = origHost
+			}
+		}
+		for _, k := range []string{"httpupgradeSettings", "xhttpSettings"} {
+			if m, ok := ss[k].(map[string]any); ok {
+				if h, _ := m["host"].(string); strings.TrimSpace(h) == "" {
+					m["host"] = origHost
+				}
+			}
+		}
 	}
-	ips := resolved[addr]
-	if len(ips) == 0 {
-		return
+
+	resolveAddr := func(addr string) (string, bool) {
+		addr = strings.TrimSpace(addr)
+		if addr == "" || net.ParseIP(addr) != nil {
+			return "", false
+		}
+		ips := resolved[addr]
+		if len(ips) == 0 {
+			return "", false
+		}
+		preserveDomainMeta(addr)
+		return ips[0], true
 	}
-	ss, _ := ob["streamSettings"].(map[string]any)
-	if ss == nil {
-		ss = map[string]any{}
-		ob["streamSettings"] = ss
+
+	for _, key := range []string{"vnext", "servers"} {
+		if arr, ok := settings[key].([]any); ok {
+			for _, item := range arr {
+				if m, ok := item.(map[string]any); ok {
+					if rawAddr, _ := m["address"].(string); rawAddr != "" {
+						if ip, changed := resolveAddr(rawAddr); changed {
+							m["address"] = ip
+						}
+					}
+				}
+			}
+		}
 	}
-	tlsCfg, _ := ss["tlsSettings"].(map[string]any)
-	if tlsCfg == nil {
-		tlsCfg = map[string]any{}
-		ss["tlsSettings"] = tlsCfg
+	if rawAddr, _ := settings["address"].(string); rawAddr != "" {
+		if ip, changed := resolveAddr(rawAddr); changed {
+			settings["address"] = ip
+		}
 	}
-	if sn, _ := tlsCfg["serverName"].(string); strings.TrimSpace(sn) == "" {
-		tlsCfg["serverName"] = addr
-	}
-	settings["address"] = ips[0]
 }
 
 func setOutboundSockopt(ob map[string]any, ifName, domainStrategy, dialerProxy string) {

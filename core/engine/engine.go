@@ -22,6 +22,29 @@ import (
 	_ "github.com/xtls/xray-core/main/distro/all"
 )
 
+var (
+	hostResolverMu sync.RWMutex
+	hostResolverFn func(host string) []string
+)
+
+// SetHostResolver registers a host-native DNS resolver fallback for platforms
+// without /etc/resolv.conf (such as Android over 4G/LTE).
+func SetHostResolver(fn func(host string) []string) {
+	hostResolverMu.Lock()
+	hostResolverFn = fn
+	hostResolverMu.Unlock()
+}
+
+func resolveViaHostCallback(host string) []string {
+	hostResolverMu.RLock()
+	fn := hostResolverFn
+	hostResolverMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(host)
+}
+
 // Callbacks receives live runtime events from the VPN engine.
 type Callbacks interface {
 	OnState(status types.VpnStatus)
@@ -572,14 +595,28 @@ func (e *Engine) preResolveTunHostsLocked(parent context.Context, req *types.Sta
 		if net.ParseIP(h) != nil {
 			continue
 		}
-		dnsCtx, cancel := context.WithTimeout(parent, 3*time.Second)
-		addrs, err := net.DefaultResolver.LookupIPAddr(dnsCtx, h)
-		cancel()
 		var v4s []string
-		if err == nil {
-			for _, a := range addrs {
-				if v4 := a.IP.To4(); v4 != nil {
-					v4s = append(v4s, v4.String())
+		if hostIPs := resolveViaHostCallback(h); len(hostIPs) > 0 {
+			for _, s := range hostIPs {
+				if ip := net.ParseIP(strings.TrimSpace(s)); ip != nil && ip.To4() != nil {
+					v4s = append(v4s, ip.To4().String())
+				}
+			}
+			if len(v4s) == 0 {
+				v4s = append(v4s, hostIPs...)
+			}
+		}
+		var err error
+		if len(v4s) == 0 {
+			dnsCtx, cancel := context.WithTimeout(parent, 3*time.Second)
+			var addrs []net.IPAddr
+			addrs, err = net.DefaultResolver.LookupIPAddr(dnsCtx, h)
+			cancel()
+			if err == nil {
+				for _, a := range addrs {
+					if v4 := a.IP.To4(); v4 != nil {
+						v4s = append(v4s, v4.String())
+					}
 				}
 			}
 		}

@@ -19,6 +19,29 @@ import (
 	_ "github.com/xtls/xray-core/main/distro/all"
 )
 
+var (
+	hostResolverMu sync.RWMutex
+	hostResolverFn func(host string) []string
+)
+
+// SetHostResolver registers an OS-native hostname resolver (used on Android via
+// InetAddress.getAllByName so mobile/cellular DNS works without /etc/resolv.conf).
+func SetHostResolver(fn func(host string) []string) {
+	hostResolverMu.Lock()
+	hostResolverFn = fn
+	hostResolverMu.Unlock()
+}
+
+func resolveViaHostCallback(host string) []string {
+	hostResolverMu.RLock()
+	fn := hostResolverFn
+	hostResolverMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(host)
+}
+
 // Batch measures latency across all requested nodes concurrently using one shared
 // Xray instance (eliminating global dnsClient/obm races across concurrent core.New calls).
 func Batch(ctx context.Context, req types.PingBatchRequest) types.PingBatchResult {
@@ -301,6 +324,21 @@ func preResolveHosts(ctx context.Context, testURL string, nodes []types.NodeTarg
 }
 
 func resolveHostIPv4Multi(ctx context.Context, host, directIf string) []string {
+	// 0. Prefer OS-native host callback (essential on Android 4G/LTE where Go has no /etc/resolv.conf
+	// and cellular carriers frequently block external UDP/53 and DoH IPs).
+	if hostIPs := resolveViaHostCallback(host); len(hostIPs) > 0 {
+		var v4s []string
+		for _, s := range hostIPs {
+			if ip := net.ParseIP(strings.TrimSpace(s)); ip != nil && ip.To4() != nil {
+				v4s = append(v4s, ip.To4().String())
+			}
+		}
+		if len(v4s) > 0 {
+			return v4s
+		}
+		return hostIPs
+	}
+
 	d := newDirectDialer(2*time.Second, directIf)
 
 	// 1. Try system / default resolver first (fastest when OS DNS works).

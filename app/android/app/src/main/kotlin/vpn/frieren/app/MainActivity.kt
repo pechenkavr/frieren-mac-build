@@ -13,10 +13,13 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import mobile.HostResolver
 import mobile.Mobile
 import mobile.ProgressCallback
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.InetAddress
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -43,6 +46,16 @@ class MainActivity : FlutterActivity() {
     private val progressBridge = object : ProgressCallback {
         override fun onProgress(progressJSON: String) {
             mainHandler.post { FrierenVpnService.progressSink?.success(progressJSON) }
+        }
+    }
+    private val hostResolverBridge = object : HostResolver {
+        override fun resolveHost(host: String): String {
+            return runCatching {
+                val addrs = InetAddress.getAllByName(host)
+                val v4 = addrs.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
+                val chosen = if (v4.isNotEmpty()) v4 else addrs.mapNotNull { it.hostAddress }
+                chosen.joinToString(",")
+            }.getOrDefault("")
         }
     }
 
@@ -102,6 +115,7 @@ class MainActivity : FlutterActivity() {
                             Mobile.setGeoDir(geoDir)
                         }
                         Mobile.setProgressCallback(progressBridge)
+                        Mobile.setHostResolver(hostResolverBridge)
                         result.success(true)
                     }
                     "startVpn" -> {

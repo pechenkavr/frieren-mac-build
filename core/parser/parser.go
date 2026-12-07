@@ -889,14 +889,7 @@ func buildStreamSettings(q url.Values, defaultHost string) map[string]any {
 		}
 		ss["httpSettings"] = httpSet
 	case "kcp":
-		kcpSet := map[string]any{}
-		if ht := q.Get("headerType"); ht != "" {
-			kcpSet["header"] = map[string]any{"type": ht}
-		}
-		if seed := q.Get("seed"); seed != "" {
-			kcpSet["seed"] = seed
-		}
-		ss["kcpSettings"] = kcpSet
+		ss["kcpSettings"] = map[string]any{}
 	case "quic":
 		quicSet := map[string]any{}
 		if sec := q.Get("quicSecurity"); sec != "" {

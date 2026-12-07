@@ -27,9 +27,12 @@ import android.view.View
 import android.widget.RemoteViews
 import io.flutter.plugin.common.EventChannel
 import mobile.CoreCallback
+import mobile.HostResolver
 import mobile.Mobile
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.util.concurrent.Executors
 
 class FrierenVpnService : VpnService(), CoreCallback {
@@ -96,6 +99,16 @@ class FrierenVpnService : VpnService(), CoreCallback {
     override fun onCreate() {
         super.onCreate()
         Mobile.setCallback(this)
+        Mobile.setHostResolver(object : HostResolver {
+            override fun resolveHost(host: String): String {
+                return runCatching {
+                    val addrs = InetAddress.getAllByName(host)
+                    val v4 = addrs.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
+                    val chosen = if (v4.isNotEmpty()) v4 else addrs.mapNotNull { it.hostAddress }
+                    chosen.joinToString(",")
+                }.getOrDefault("")
+            }
+        })
         ensureChannel()
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         currentServerName = prefs.getString(KEY_LAST_SERVER, "FrierenVPN App") ?: "FrierenVPN App"
@@ -204,7 +217,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
 
         val builder = Builder()
             .setSession("FrierenVPN App")
-            .setMtu(1500)
+            .setMtu(1280)
             .addAddress("172.19.0.1", 30)
             .addRoute("0.0.0.0", 0)
             .addDnsServer("1.1.1.1")

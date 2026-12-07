@@ -5,8 +5,8 @@
     Compatible with both Windows PowerShell 5.1 and PowerShell 7+.
 #>
 param(
-    [string]$Version = "1.0.3",
-    [int]$BuildNumber = 4,
+    [string]$Version = "1.0.35",
+    [int]$BuildNumber = 5,
     [string]$HostIp = "media.frieren.lol",
     [int]$Port = 10000,
     [string]$User = "root",

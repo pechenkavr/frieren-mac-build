@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -32,6 +33,11 @@ type CoreCallback interface {
 // ProgressCallback receives download progress events even before FrierenVpnService starts.
 type ProgressCallback interface {
 	OnProgress(progressJSON string)
+}
+
+// HostResolver resolves domain names using the OS native DNS stack (Android netd).
+type HostResolver interface {
+	ResolveHost(host string) string
 }
 
 var (
@@ -152,6 +158,30 @@ func SetProgressCallback(cb ProgressCallback) {
 	progMu.Lock()
 	progCB = cb
 	progMu.Unlock()
+}
+
+// SetHostResolver registers an Android-native hostname resolver for ping & tunnel startup.
+func SetHostResolver(r HostResolver) {
+	if r == nil {
+		ping.SetHostResolver(nil)
+		engine.SetHostResolver(nil)
+		return
+	}
+	fn := func(host string) []string {
+		raw := strings.TrimSpace(r.ResolveHost(host))
+		if raw == "" {
+			return nil
+		}
+		var out []string
+		for _, part := range strings.Split(raw, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				out = append(out, p)
+			}
+		}
+		return out
+	}
+	ping.SetHostResolver(fn)
+	engine.SetHostResolver(fn)
 }
 
 // SetGeoDir sets the directory containing geosite.dat and geoip.dat.

@@ -251,4 +251,24 @@ func TestLoadMultiOutboundPingConfigHysteriaResolvedIP(t *testing.T) {
 	if len(entries) != 1 || cfg == nil || len(cfg.Outbound) != 1 {
 		t.Fatalf("expected 1 ping entry/outbound, got entries=%d", len(entries))
 	}
+
+	// Verify VLESS WS TLS domain substitution preserves SNI and WS Host
+	vlessNode := json.RawMessage(`{
+		"tag": "proxy",
+		"protocol": "vless",
+		"settings": {"vnext": [{"address": "vless.lte.example", "port": 443, "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+		"streamSettings": {"network": "ws", "security": "tls", "wsSettings": {"path": "/ws"}}
+	}`)
+	var vOb map[string]any
+	_ = json.Unmarshal(vlessNode, &vOb)
+	replaceOutboundHostWithResolvedIP(vOb, map[string][]string{"vless.lte.example": {"198.51.100.7"}}, true)
+	ssV := vOb["streamSettings"].(map[string]any)
+	if sn := ssV["tlsSettings"].(map[string]any)["serverName"]; sn != "vless.lte.example" {
+		t.Fatalf("expected preserved serverName, got %v", sn)
+	}
+	ensureHysteriaQuicParams(func() map[string]any {
+		var h map[string]any
+		_ = json.Unmarshal(hyNode, &h)
+		return h
+	}())
 }

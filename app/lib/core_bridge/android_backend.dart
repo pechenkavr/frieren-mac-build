@@ -250,8 +250,8 @@ class AndroidVpnBackend implements VpnBackend {
       'request_json': jsonEncode({
         'ping_type': pingType,
         'test_url': testUrl,
-        'timeout_ms': 6500,
-        'concurrency': 10,
+        'timeout_ms': 8500,
+        'concurrency': 6,
         'allow_insecure': allowInsecure,
         'nodes': nodes
             .map((n) => {
