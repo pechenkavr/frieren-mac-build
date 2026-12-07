@@ -193,8 +193,17 @@ func (e *Engine) Start(req types.StartRequest) error {
 		e.setActiveStartCancel(nil)
 	}()
 
-	if e.inst != nil {
+	tunFDAdopted := false
+	defer func() {
+		if req.Tun.FD > 0 && !tunFDAdopted {
+			_ = os.NewFile(uintptr(req.Tun.FD), "tun").Close()
+		}
+	}()
+
+	if e.inst != nil || (e.status.State != types.StateDisconnected && e.status.State != "") {
 		_ = e.stopLocked()
+		// Allow OS/WinTUN/NLA adapter & socket teardown to settle cleanly before switching servers.
+		time.Sleep(220 * time.Millisecond)
 	}
 
 	e.emitStateLocked(types.VpnStatus{
@@ -277,6 +286,7 @@ func (e *Engine) Start(req types.StartRequest) error {
 		}
 	} else if req.TunnelMode == types.TunnelModeTun && e.tun != nil {
 		_ = sysproxy.DisableIfLocal()
+		tunFDAdopted = true
 		if err := e.tun.Start(req); err != nil {
 			_ = inst.Close()
 			e.emitErrorLocked("TUN_START_ERROR", err.Error())

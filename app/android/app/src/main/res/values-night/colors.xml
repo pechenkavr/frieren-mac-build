@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
     <color name="frieren_mana_violet">#FFFFFF</color>
     <color name="frieren_shield_teal">#47C983</color>
     <color name="frieren_staff_gold">#D6C7B2</color>

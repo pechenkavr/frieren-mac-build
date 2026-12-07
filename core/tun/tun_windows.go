@@ -162,6 +162,7 @@ func configurePlatformTun(ifName string, cfg types.StartRequest, onLog func(leve
 		}
 	}
 
+	_ = hiddenCmd("ipconfig", "/flushdns").Run()
 	logf("info", "TUN маршруты применены (%s idx=%s, ip=%s/30, dns=%s)", ifName, tunIdx, tunLocalIP, tunGateway)
 	return nil
 }
@@ -200,6 +201,7 @@ func cleanupPlatformTun(ifName string) {
 
 	deleteTunRoutes(ifName, tunIdx, routes)
 	_ = os.Remove(routesStateFilePath())
+	_ = hiddenCmd("ipconfig", "/flushdns").Run()
 }
 
 func cleanupStalePlatformTun() {

@@ -23,7 +23,7 @@ class AppDatabase {
     final dbPath = p.join(dir.path, 'frieren_vpn.db');
     _db = await sqf.openDatabase(
       dbPath,
-      version: 2,
+      version: 3,
       onConfigure: (database) async {
         await database.execute('PRAGMA foreign_keys = ON;');
       },
@@ -37,6 +37,10 @@ class AppDatabase {
               "ALTER TABLE routing_profiles ADD COLUMN geoip_url TEXT NOT NULL DEFAULT '';");
           await database.execute(
               "ALTER TABLE routing_profiles ADD COLUMN geosite_url TEXT NOT NULL DEFAULT '';");
+        }
+        if (oldVersion < 3) {
+          // Avoid 198.18.0.0/15 FakeDNS IP cache poisoning timeouts across server switches.
+          await database.execute('UPDATE app_settings SET fake_dns_enabled = 0;');
         }
       },
     );
@@ -155,7 +159,7 @@ class AppDatabase {
         fragment_interval TEXT NOT NULL DEFAULT '10-20',
         mux_enabled INTEGER NOT NULL DEFAULT 0,
         mux_concurrency INTEGER NOT NULL DEFAULT 8,
-        fake_dns_enabled INTEGER NOT NULL DEFAULT 1,
+        fake_dns_enabled INTEGER NOT NULL DEFAULT 0,
         sniffing_enabled INTEGER NOT NULL DEFAULT 1,
         allow_insecure INTEGER NOT NULL DEFAULT 0,
         ipv6_mode TEXT NOT NULL DEFAULT 'prefer_v4',

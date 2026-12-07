@@ -111,9 +111,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       'active_subscription_id': node.subscriptionId,
     });
     if (isConnected) {
+      if (_busy) return;
+      setState(() => _busy = true);
       try {
         await ref.read(vpnControllerProvider).connectSelected(nodeId: node.id);
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
     }
   }
 

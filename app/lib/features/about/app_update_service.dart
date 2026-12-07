@@ -6,9 +6,9 @@ import 'package:http/http.dart' as http;
 
 /// Central build & portal metadata for FrierenVPN.
 abstract final class FrierenAppMeta {
-  static const String appVersion = '1.0.1';
-  static const int appBuild = 2;
-  static const String appVersionDisplay = '1.0.1 ($appBuild)';
+  static const String appVersion = '1.0.2';
+  static const int appBuild = 3;
+  static const String appVersionDisplay = '1.0.2 ($appBuild)';
 
   static const String telegramSupportUrl = 'https://t.me/FrierenVPN_Support_bot';
   static const String telegramBotUrl = 'https://t.me/FrierenVPN_bot';

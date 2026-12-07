@@ -122,7 +122,7 @@ class MainActivity : FlutterActivity() {
                             action = FrierenVpnService.ACTION_STOP
                         }
                         startService(stopIntent)
-                        result.success(Mobile.getStatus())
+                        result.success("""{"state":"disconnected"}""")
                     }
                     "getStatus" -> result.success(Mobile.getStatus())
                     "coreVersion" -> result.success(Mobile.coreVersion())

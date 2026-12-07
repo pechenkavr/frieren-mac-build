@@ -20,7 +20,6 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.view.View
@@ -60,8 +59,9 @@ class FrierenVpnService : VpnService(), CoreCallback {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val tunnelExecutor = Executors.newSingleThreadExecutor()
-    private var tunInterface: ParcelFileDescriptor? = null
 
+    @Volatile
+    private var opGeneration: Long = 0L
     @Volatile
     private var currentState: String = "disconnected"
     @Volatile
@@ -106,10 +106,29 @@ class FrierenVpnService : VpnService(), CoreCallback {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> stopTunnel()
-            ACTION_NEXT_SERVER -> switchToNextServer()
+            ACTION_STOP -> {
+                val gen = ++opGeneration
+                currentState = "disconnected"
+                lastRxBps = 0L
+                lastTxBps = 0L
+                refreshNotification(force = true)
+                tunnelExecutor.execute { stopTunnelWork(gen) }
+            }
+            ACTION_NEXT_SERVER -> {
+                // Redirect user into the app instead of cycling servers blindly in the background
+                val openApp = Intent(this, MainActivity::class.java).apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    )
+                    putExtra("open_servers", true)
+                }
+                runCatching { startActivity(openApp) }
+            }
             ACTION_START -> {
                 val raw = intent.getStringExtra(EXTRA_REQUEST_JSON) ?: return START_NOT_STICKY
+                val gen = ++opGeneration
                 val cleanedRaw = parseDisplayMeta(raw)
                 currentState = "connecting"
                 connectedElapsedBase = SystemClock.elapsedRealtime()
@@ -128,10 +147,10 @@ class FrierenVpnService : VpnService(), CoreCallback {
                 } else {
                     startForeground(NOTIF_ID, notif)
                 }
-                tunnelExecutor.execute { startTunnel(cleanedRaw) }
+                tunnelExecutor.execute { startTunnel(cleanedRaw, gen) }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun parseDisplayMeta(requestJson: String): String {
@@ -165,56 +184,15 @@ class FrierenVpnService : VpnService(), CoreCallback {
         }.getOrDefault(requestJson)
     }
 
-    private fun switchToNextServer() {
-        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val nodesRaw = prefs.getString(KEY_SWITCH_NODES_JSON, null) ?: return
-        val lastReqRaw = prefs.getString(KEY_LAST_REQUEST_JSON, null) ?: return
+    private fun startTunnel(requestJson: String, gen: Long) {
+        if (gen != opGeneration) return
 
-        val nextReqJson = runCatching {
-            val nodes = JSONArray(nodesRaw)
-            if (nodes.length() < 2) return
-            var currentIndex = -1
-            for (i in 0 until nodes.length()) {
-                if (nodes.optJSONObject(i)?.optLong("id", -1L) == currentNodeId) {
-                    currentIndex = i
-                    break
-                }
-            }
-            val nextIdx = (currentIndex + 1) % nodes.length()
-            val nextNode = nodes.optJSONObject(nextIdx) ?: return
-            val nextId = nextNode.optLong("id", -1L)
-            val nextName = nextNode.optString("name", "").trim()
-            val nextOutbound = nextNode.optJSONObject("outbound_json") ?: return
-            if (nextId <= 0L) return
+        // Tear down any previous Go tunnel + detached TUN fd completely BEFORE calling builder.establish(),
+        // preventing kernel FD number reuse collisions and Android fdsan SIGABRT double-close crashes.
+        runCatching { Mobile.stopVPN() }
+        runCatching { Thread.sleep(220) }
+        if (gen != opGeneration) return
 
-            val req = JSONObject(lastReqRaw)
-            req.put("node_id", nextId)
-            if (nextName.isNotEmpty()) {
-                req.put("server_name", nextName)
-                currentServerName = nextName
-            }
-            req.put("outbound_json", nextOutbound)
-            currentNodeId = nextId
-
-            val updated = req.toString()
-            prefs.edit()
-                .putString(KEY_LAST_REQUEST_JSON, updated)
-                .putLong(KEY_CURRENT_NODE_ID, currentNodeId)
-                .putString(KEY_LAST_SERVER, currentServerName)
-                .apply()
-            updated
-        }.getOrNull() ?: return
-
-        currentState = "connecting"
-        connectedElapsedBase = SystemClock.elapsedRealtime()
-        lastRxBps = 0L
-        lastTxBps = 0L
-        refreshNotification(force = true)
-        requestTileRefresh()
-        tunnelExecutor.execute { startTunnel(nextReqJson) }
-    }
-
-    private fun startTunnel(requestJson: String) {
         val req = JSONObject(requestJson)
         val perApp = req.optJSONObject("per_app")
         val mode = perApp?.optString("mode", "off") ?: "off"
@@ -247,16 +225,20 @@ class FrierenVpnService : VpnService(), CoreCallback {
             }
         }
 
-        tunInterface?.close()
-        tunInterface = builder.establish()
-        val fd = tunInterface?.fd ?: -1
+        val pfd = builder.establish()
+        // Transfer sole FD ownership to Go tun2socks/fdbased via detachFd() so Kotlin never double-closes it.
+        val fd = pfd?.detachFd() ?: -1
         if (fd < 0) {
             val errMsg = if (isEn) "Failed to establish TUN interface" else "Не удалось создать TUN-интерфейс"
             currentState = "error"
             onState("""{"state":"error","error_code":"TUN_FAIL","error_message":"$errMsg"}""")
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            requestTileRefresh()
-            stopSelf()
+            mainHandler.post {
+                if (gen == opGeneration) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    requestTileRefresh()
+                    stopSelf()
+                }
+            }
             return
         }
 
@@ -264,30 +246,59 @@ class FrierenVpnService : VpnService(), CoreCallback {
         tunObj.put("fd", fd)
         req.put("tun", tunObj)
 
-        Mobile.startVPN(req.toString())
+        val resRaw = runCatching { Mobile.startVPN(req.toString()) }.getOrElse {
+            """{"error":"${it.message ?: "startVPN failed"}"}"""
+        }
+        val errText = runCatching { JSONObject(resRaw).optString("error", "") }.getOrDefault("")
+        if (errText.isNotEmpty() || gen != opGeneration) {
+            if (gen != opGeneration) {
+                runCatching { Mobile.stopVPN() }
+                return
+            }
+            currentState = "error"
+            val escaped = JSONObject.quote(errText)
+            onState("""{"state":"error","error_code":"START_FAIL","error_message":$escaped}""")
+            mainHandler.post {
+                if (gen == opGeneration) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    requestTileRefresh()
+                    stopSelf()
+                }
+            }
+            return
+        }
+
         currentState = "connected"
         connectedElapsedBase = SystemClock.elapsedRealtime()
-        refreshNotification(force = true)
-        requestTileRefresh()
+        mainHandler.post {
+            refreshNotification(force = true)
+            requestTileRefresh()
+        }
     }
 
-    private fun stopTunnel() {
-        currentState = "disconnected"
-        Mobile.stopVPN()
-        runCatching { tunInterface?.close() }
-        tunInterface = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        requestTileRefresh()
-        stopSelf()
+    private fun stopTunnelWork(gen: Long) {
+        runCatching { Mobile.stopVPN() }
+        onState("""{"state":"disconnected"}""")
+        mainHandler.post {
+            if (gen == opGeneration && currentState == "disconnected") {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                requestTileRefresh()
+                stopSelf()
+            }
+        }
     }
 
     override fun onRevoke() {
-        stopTunnel()
+        val gen = ++opGeneration
+        currentState = "disconnected"
+        tunnelExecutor.execute { stopTunnelWork(gen) }
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        runCatching { tunInterface?.close() }
+        opGeneration++
+        currentState = "disconnected"
+        tunnelExecutor.execute { runCatching { Mobile.stopVPN() } }
         super.onDestroy()
     }
 
@@ -307,7 +318,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
                 }
             }
         }
-        mainHandler.post { stateSink?.success(statusJSON) }
+        mainHandler.post { runCatching { stateSink?.success(statusJSON) } }
     }
 
     override fun onStats(statsJSON: String) {
@@ -321,15 +332,15 @@ class FrierenVpnService : VpnService(), CoreCallback {
                 mainHandler.post { refreshNotification(force = false) }
             }
         }
-        mainHandler.post { statsSink?.success(statsJSON) }
+        mainHandler.post { runCatching { statsSink?.success(statsJSON) } }
     }
 
     override fun onLog(logJSON: String) {
-        mainHandler.post { logSink?.success(logJSON) }
+        mainHandler.post { runCatching { logSink?.success(logJSON) } }
     }
 
     override fun onProgress(progressJSON: String) {
-        mainHandler.post { progressSink?.success(progressJSON) }
+        mainHandler.post { runCatching { progressSink?.success(progressJSON) } }
     }
 
     override fun protectSocket(fd: Long): Boolean {
@@ -374,10 +385,13 @@ class FrierenVpnService : VpnService(), CoreCallback {
 
     private fun buildNotification(): Notification {
         val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val openActivityIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
         val openIntent = PendingIntent.getActivity(
             this,
             0,
-            Intent(this, MainActivity::class.java),
+            openActivityIntent,
             pendingFlags
         )
         val stopIntent = PendingIntent.getService(
@@ -386,10 +400,14 @@ class FrierenVpnService : VpnService(), CoreCallback {
             Intent(this, FrierenVpnService::class.java).apply { action = ACTION_STOP },
             pendingFlags
         )
-        val nextServerIntent = PendingIntent.getService(
+        // Pressing "⇄ Сервер" opens the app so user can choose any server cleanly
+        val switchServersIntent = PendingIntent.getActivity(
             this,
             2,
-            Intent(this, FrierenVpnService::class.java).apply { action = ACTION_NEXT_SERVER },
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("open_servers", true)
+            },
             pendingFlags
         )
 
@@ -467,7 +485,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
             setTextViewText(R.id.btn_disconnect, disconnectTitle)
             setTextViewText(R.id.btn_open, openTitle)
 
-            setOnClickPendingIntent(R.id.btn_switch_server, nextServerIntent)
+            setOnClickPendingIntent(R.id.btn_switch_server, switchServersIntent)
             setOnClickPendingIntent(R.id.btn_disconnect, stopIntent)
             setOnClickPendingIntent(R.id.btn_open, openIntent)
         }

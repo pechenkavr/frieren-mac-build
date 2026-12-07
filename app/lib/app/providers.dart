@@ -571,7 +571,11 @@ class VpnController {
         },
       };
 
-      await _backend.start(startReq);
+      if (isAlreadyRunning) {
+        await _backend.restart(startReq);
+      } else {
+        await _backend.start(startReq);
+      }
       if (!_connectCancelledByUser) {
         _banner.complete('Подключено: ${node.name}');
       }

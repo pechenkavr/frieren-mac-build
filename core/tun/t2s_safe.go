@@ -2,6 +2,7 @@ package tun
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"strconv"
 
@@ -41,6 +42,7 @@ func startTun2Socks(ifName string, tunFD int, mtu int, socksPort int) (*t2sInsta
 		}
 		dev, err = fdbased.Open(strconv.Itoa(tunFD), uint32(mtu), offset)
 		if err != nil {
+			_ = os.NewFile(uintptr(tunFD), "tun").Close()
 			return nil, fmt.Errorf("open tun fd %d: %w", tunFD, err)
 		}
 	} else {

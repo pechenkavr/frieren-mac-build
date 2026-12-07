@@ -27,6 +27,8 @@ class AndroidVpnBackend implements VpnBackend {
   StreamSubscription? _subLogs;
   StreamSubscription? _subProgress;
   String _geoDir = '';
+  VpnStatusDto _lastStatus = const VpnStatusDto(state: VpnConnectionState.disconnected);
+  Completer<VpnStatusDto>? _pendingStart;
 
   @override
   Future<void> init() async {
@@ -36,7 +38,15 @@ class AndroidVpnBackend implements VpnBackend {
 
     _subState = _stateEvents.receiveBroadcastStream().listen((event) {
       if (event is String && event.isNotEmpty) {
-        _stateCtrl.add(VpnStatusDto.fromJson(jsonDecode(event) as Map<String, dynamic>));
+        final dto = VpnStatusDto.fromJson(jsonDecode(event) as Map<String, dynamic>);
+        _lastStatus = dto;
+        _stateCtrl.add(dto);
+        if (_pendingStart != null && !_pendingStart!.isCompleted) {
+          if (dto.state == VpnConnectionState.connected ||
+              dto.state == VpnConnectionState.error) {
+            _pendingStart!.complete(dto);
+          }
+        }
       }
     });
     _subStats = _statsEvents.receiveBroadcastStream().listen((event) {
@@ -64,21 +74,69 @@ class AndroidVpnBackend implements VpnBackend {
     routing['geo_dir'] = _geoDir;
     startRequest['routing'] = routing;
 
+    if (_pendingStart != null && !_pendingStart!.isCompleted) {
+      _pendingStart!.complete(const VpnStatusDto(
+        state: VpnConnectionState.error,
+        errorMessage: 'подключение отменено',
+      ));
+    }
+    final completer = Completer<VpnStatusDto>();
+    _pendingStart = completer;
+
     final raw = await _method.invokeMethod<String>('startVpn', {
       'request_json': jsonEncode(startRequest),
     });
-    return _decodeStatus(raw);
+    final initial = _decodeStatus(raw);
+    if (initial.state == VpnConnectionState.error) {
+      if (!completer.isCompleted) completer.complete(initial);
+      return initial;
+    }
+
+    final finalStatus = await completer.future.timeout(
+      const Duration(seconds: 15),
+      onTimeout: () => _lastStatus,
+    );
+    if (identical(_pendingStart, completer)) {
+      _pendingStart = null;
+    }
+    if (finalStatus.state == VpnConnectionState.error) {
+      throw Exception(finalStatus.errorMessage ?? 'Ошибка запуска VPN');
+    }
+    return finalStatus;
   }
 
   @override
   Future<VpnStatusDto> stop() async {
+    if (_pendingStart != null && !_pendingStart!.isCompleted) {
+      _pendingStart!.complete(const VpnStatusDto(
+        state: VpnConnectionState.error,
+        errorMessage: 'подключение отменено',
+      ));
+      _pendingStart = null;
+    }
+    final alreadyDisconnected = _lastStatus.state == VpnConnectionState.disconnected;
+    final waiter = alreadyDisconnected
+        ? null
+        : _stateCtrl.stream
+            .firstWhere((s) =>
+                s.state == VpnConnectionState.disconnected ||
+                s.state == VpnConnectionState.error)
+            .timeout(
+              const Duration(seconds: 3),
+              onTimeout: () => const VpnStatusDto(state: VpnConnectionState.disconnected),
+            );
     final raw = await _method.invokeMethod<String>('stopVpn');
+    if (waiter != null) {
+      await waiter;
+    }
+    _lastStatus = const VpnStatusDto(state: VpnConnectionState.disconnected);
     return _decodeStatus(raw);
   }
 
   @override
   Future<VpnStatusDto> restart(Map<String, dynamic> startRequest) async {
     await stop();
+    await Future<void>.delayed(const Duration(milliseconds: 250));
     return start(startRequest);
   }
 
