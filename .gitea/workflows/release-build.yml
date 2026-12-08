@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.36 or 1.0.36-beta)"
+        description: "Release version (e.g. 1.0.37 or 1.0.37-beta)"
         required: true
-        default: "1.0.36"
+        default: "1.0.37"
       build_number:
         description: "Numeric build number"
         required: true
-        default: "100"
+        default: "200"
 
 jobs:
   build-android:
@@ -67,7 +67,7 @@ jobs:
           export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
           set +o pipefail
           yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264"
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264"
 
       - name: Install gomobile
         run: |
@@ -86,7 +86,7 @@ jobs:
         run: |
           go mod tidy
           mkdir -p ../app/android/app/libs
-          gomobile bind -v -androidapi 21 -target=android/arm64,android/arm -o ../app/android/app/libs/libfrierencore.aar ./cmd/mobile
+          gomobile bind -v -androidapi 24 -target=android/arm64,android/arm,android/amd64 -o ../app/android/app/libs/libfrierencore.aar ./cmd/mobile
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -155,12 +155,16 @@ jobs:
           REL_VER="${REL_VER#v}"
           BUILD_NUM="${{ github.event.inputs.build_number }}"
           if [ -z "$BUILD_NUM" ]; then
-            BUILD_NUM="$((100 + ${{ github.run_number }}))"
+            BUILD_NUM="$((200 + ${{ github.run_number }}))"
           fi
           echo "EFFECTIVE_BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
           flutter pub get
           flutter build apk --release --build-name="$REL_VER" --build-number="$BUILD_NUM"
-          cp build/app/outputs/flutter-apk/app-release.apk "../FrierenVPN-App-${REL_VER}.apk"
+          APK_OUT="build/app/outputs/flutter-apk/app-release.apk"
+          BT_DIR="$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n1)"
+          "${BT_DIR}/zipalign" -c -P 16 4 "$APK_OUT"
+          "${BT_DIR}/apksigner" verify --verbose --print-certs "$APK_OUT"
+          cp "$APK_OUT" "../FrierenVPN-App-${REL_VER}.apk"
           rm -f /tmp/frieren-release.jks
 
       - name: Upload Android APK Artifact (optional)
@@ -256,7 +260,7 @@ jobs:
           REL_VER="${REL_VER#v}"
           BUILD_NUM="${{ github.event.inputs.build_number }}"
           if [ -z "$BUILD_NUM" ]; then
-            BUILD_NUM="$((100 + ${{ github.run_number }}))"
+            BUILD_NUM="$((200 + ${{ github.run_number }}))"
           fi
           echo "EFFECTIVE_BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
           flutter pub get

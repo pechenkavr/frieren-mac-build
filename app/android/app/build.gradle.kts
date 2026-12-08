@@ -24,10 +24,13 @@ android {
 
     defaultConfig {
         applicationId = "vpn.frieren.app"
-        minSdk = maxOf(flutter.minSdkVersion, 21)
+        minSdk = maxOf(flutter.minSdkVersion, 24)
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
     }
 
     packaging {
@@ -38,6 +41,11 @@ android {
 
     signingConfigs {
         create("release") {
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+            enableV4Signing = false
+
             val envStore = System.getenv("ANDROID_KEYSTORE_PATH")
             val envPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
             val envAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "frieren"

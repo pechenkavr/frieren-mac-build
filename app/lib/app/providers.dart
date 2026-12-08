@@ -836,48 +836,82 @@ class VpnController {
   }
 
   Future<void> pingSubscription(int subId) async {
-    final settings = await _db.getSettings();
     final nodes = await _db.getNodesForSubscription(subId);
-    if (nodes.isEmpty) return;
-
-    _banner.start('Проверяю пинг (${nodes.length} серв.)...');
-    try {
-      final results = await _backend.pingBatch(
-        pingType: settings.pingType,
-        testUrl: settings.pingTestUrl,
-        nodes: nodes,
-        allowInsecure: settings.allowInsecure,
-      );
-      await _db.updateNodePings(results, settings.pingType);
-      _ref.invalidate(allNodesProvider);
-      final okCount = results.values.where((v) => v > 0).length;
-      _banner.complete('Пинг завершён ($okCount/${nodes.length} доступно)');
-    } catch (e) {
-      _banner.fail('Ошибка проверки пинга: ${_cleanErr(e)}');
-      rethrow;
-    }
+    await _runStreamingPing(nodes, 'Проверяю пинг (${nodes.length} серв.)...');
   }
 
   Future<void> pingAllNodes() async {
-    final settings = await _db.getSettings();
     final nodes = await _db.getAllNodes();
-    if (nodes.isEmpty) return;
+    await _runStreamingPing(nodes, 'Проверяю пинг всех серверов (${nodes.length})...');
+  }
 
-    _banner.start('Проверяю пинг всех серверов (${nodes.length})...');
-    try {
-      final results = await _backend.pingBatch(
-        pingType: settings.pingType,
-        testUrl: settings.pingTestUrl,
-        nodes: nodes,
-        allowInsecure: settings.allowInsecure,
+  Future<void> _runStreamingPing(List<ServerNodeModel> nodes, String initialLabel) async {
+    if (nodes.isEmpty) return;
+    final settings = await _db.getSettings();
+    final targetIds = nodes.map((n) => n.id).toSet();
+    final total = nodes.length;
+
+    _banner.start(initialLabel, progress: 0.0);
+
+    var lastUiRefreshMs = 0;
+    var pendingUiRefresh = false;
+    Timer? debounceTimer;
+
+    void scheduleUiRefresh({bool force = false}) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (force || nowMs - lastUiRefreshMs >= 110) {
+        debounceTimer?.cancel();
+        pendingUiRefresh = false;
+        lastUiRefreshMs = nowMs;
+        _ref.invalidate(allNodesProvider);
+        return;
+      }
+      if (!pendingUiRefresh) {
+        pendingUiRefresh = true;
+        debounceTimer = Timer(const Duration(milliseconds: 110), () {
+          pendingUiRefresh = false;
+          lastUiRefreshMs = DateTime.now().millisecondsSinceEpoch;
+          _ref.invalidate(allNodesProvider);
+        });
+      }
+    }
+
+    final liveUpdates = <Future<void>>[];
+    final sub = _backend.watchPingResults().listen((ev) {
+      if (!targetIds.contains(ev.nodeId)) return;
+      final done = ev.doneCount.clamp(0, total);
+      _banner.update(
+        'Проверяю пинг ($done/$total)...',
+        progress: total > 0 ? done / total : null,
       );
+      liveUpdates.add(
+        _db.updateSingleNodePing(ev.nodeId, ev.ms, settings.pingType).then((_) {
+          scheduleUiRefresh(force: done >= total || done == 1);
+        }),
+      );
+    });
+
+    try {
+      final results = await _backend
+          .pingBatch(
+            pingType: settings.pingType,
+            testUrl: settings.pingTestUrl,
+            nodes: nodes,
+            allowInsecure: settings.allowInsecure,
+          )
+          .timeout(const Duration(seconds: 55));
+      await Future.wait(liveUpdates);
       await _db.updateNodePings(results, settings.pingType);
       _ref.invalidate(allNodesProvider);
       final okCount = results.values.where((v) => v > 0).length;
-      _banner.complete('Пинг завершён ($okCount/${nodes.length} доступно)');
+      _banner.complete('Пинг завершён ($okCount/$total доступно)');
     } catch (e) {
+      _ref.invalidate(allNodesProvider);
       _banner.fail('Ошибка проверки пинга: ${_cleanErr(e)}');
       rethrow;
+    } finally {
+      debounceTimer?.cancel();
+      await sub.cancel();
     }
   }
 

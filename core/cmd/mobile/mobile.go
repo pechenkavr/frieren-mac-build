@@ -87,8 +87,15 @@ func (callbackAdapter) OnDownloadProgress(p types.DownloadProgress) {
 
 func emitProgress(p types.DownloadProgress) {
 	b, _ := json.Marshal(p)
-	raw := string(b)
+	emitRawProgress(string(b))
+}
 
+func emitPingResult(ev types.PingResultEvent) {
+	b, _ := json.Marshal(ev)
+	emitRawProgress(string(b))
+}
+
+func emitRawProgress(raw string) {
 	progMu.RLock()
 	pcb := progCB
 	progMu.RUnlock()
@@ -266,7 +273,7 @@ func FetchSubscription(requestJSON string) string {
 	return string(b)
 }
 
-// PingBatch probes latency of multiple nodes concurrently.
+// PingBatch probes latency of multiple nodes concurrently and streams per-node updates.
 func PingBatch(requestJSON string) string {
 	var req types.PingBatchRequest
 	if err := json.Unmarshal([]byte(requestJSON), &req); err != nil {
@@ -274,27 +281,35 @@ func PingBatch(requestJSON string) string {
 	}
 	perTimeout := time.Duration(req.TimeoutMs) * time.Millisecond
 	if perTimeout <= 0 {
-		perTimeout = 6500 * time.Millisecond
+		perTimeout = 6000 * time.Millisecond
 	}
 	conc := req.Concurrency
 	if conc <= 0 {
-		conc = 10
+		conc = 8
 	}
 	waves := (len(req.Nodes) + conc - 1) / conc
 	if waves < 1 {
 		waves = 1
 	}
-	// Budget enough time for DNS pre-resolve + all waves without aborting trailing nodes.
-	budget := 8*time.Second + time.Duration(waves)*(perTimeout+2*time.Second)
-	if budget < 35*time.Second {
-		budget = 35 * time.Second
+	// Bounded budget for DNS pre-resolve + waves so mobile UI never appears stuck infinitely.
+	budget := 6*time.Second + time.Duration(waves)*(perTimeout+1500*time.Millisecond)
+	if budget < 20*time.Second {
+		budget = 20 * time.Second
 	}
-	if budget > 75*time.Second {
-		budget = 75 * time.Second
+	if budget > 42*time.Second {
+		budget = 42 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	res := ping.Batch(ctx, req)
+	res := ping.BatchWithProgress(ctx, req, func(nodeID int64, ms, done, total int) {
+		emitPingResult(types.PingResultEvent{
+			Task:      "ping_result",
+			NodeID:    nodeID,
+			Ms:        ms,
+			DoneCount: done,
+			Total:     total,
+		})
+	})
 	b, _ := json.Marshal(res)
 	return string(b)
 }

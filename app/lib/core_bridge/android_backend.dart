@@ -21,6 +21,7 @@ class AndroidVpnBackend implements VpnBackend {
   final _statsCtrl = StreamController<TrafficStatsDto>.broadcast();
   final _logCtrl = StreamController<LogEntryDto>.broadcast();
   final _progressCtrl = StreamController<DownloadProgressDto>.broadcast();
+  final _pingCtrl = StreamController<PingResultDto>.broadcast();
 
   StreamSubscription? _subState;
   StreamSubscription? _subStats;
@@ -61,9 +62,12 @@ class AndroidVpnBackend implements VpnBackend {
     });
     _subProgress = _progressEvents.receiveBroadcastStream().listen((event) {
       if (event is String && event.isNotEmpty) {
-        _progressCtrl.add(
-          DownloadProgressDto.fromJson(jsonDecode(event) as Map<String, dynamic>),
-        );
+        final decoded = jsonDecode(event) as Map<String, dynamic>;
+        if (decoded['task'] == 'ping_result') {
+          _pingCtrl.add(PingResultDto.fromJson(decoded));
+        } else {
+          _progressCtrl.add(DownloadProgressDto.fromJson(decoded));
+        }
       }
     });
   }
@@ -159,6 +163,9 @@ class AndroidVpnBackend implements VpnBackend {
   Stream<DownloadProgressDto> watchDownloadProgress() => _progressCtrl.stream;
 
   @override
+  Stream<PingResultDto> watchPingResults() => _pingCtrl.stream;
+
+  @override
   Future<CoreVersionDto> getCoreVersion() async {
     final raw = await _method.invokeMethod<String>('coreVersion');
     if (raw == null || raw.isEmpty) return const CoreVersionDto();
@@ -250,7 +257,7 @@ class AndroidVpnBackend implements VpnBackend {
       'request_json': jsonEncode({
         'ping_type': pingType,
         'test_url': testUrl,
-        'timeout_ms': 8500,
+        'timeout_ms': 7000,
         'concurrency': 6,
         'allow_insecure': allowInsecure,
         'nodes': nodes
@@ -262,7 +269,7 @@ class AndroidVpnBackend implements VpnBackend {
                 })
             .toList(),
       }),
-    });
+    }).timeout(const Duration(seconds: 50));
     final decoded = jsonDecode(raw ?? '{}') as Map<String, dynamic>;
     final rawMap = decoded['results'] as Map<String, dynamic>? ?? {};
     return rawMap.map((k, v) => MapEntry(int.parse(k), (v as num).toInt()));
@@ -308,6 +315,7 @@ class AndroidVpnBackend implements VpnBackend {
     await _statsCtrl.close();
     await _logCtrl.close();
     await _progressCtrl.close();
+    await _pingCtrl.close();
   }
 
   VpnStatusDto _decodeStatus(String? raw) {

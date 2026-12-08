@@ -274,6 +274,15 @@ type PingBatchResult struct {
 	Results map[int64]int `json:"results"`
 }
 
+// PingResultEvent reports incremental latency per node while pingBatch runs.
+type PingResultEvent struct {
+	Task      string `json:"task"`
+	NodeID    int64  `json:"node_id"`
+	Ms        int    `json:"ms"`
+	DoneCount int    `json:"done_count"`
+	Total     int    `json:"total"`
+}
+
 // ConflictReport describes another active VPN adapter, process, or system proxy.
 type ConflictReport struct {
 	HasConflict bool     `json:"has_conflict"`

@@ -33,7 +33,7 @@ def main() -> None:
     ap.add_argument("--changelog-ru", default="• Плановое обновление FrierenVPN")
     ap.add_argument("--changelog-en", default="• FrierenVPN release update")
     ap.add_argument("--critical", action="store_true")
-    ap.add_argument("--keep-last", type=int, default=8, help="Number of releases to keep in manifest")
+    ap.add_argument("--keep-last", type=int, default=24, help="Number of releases to keep in manifest")
     args = ap.parse_args()
 
     dist = Path(args.dist_dir)

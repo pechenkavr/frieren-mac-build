@@ -167,6 +167,27 @@ class DownloadProgressDto {
       );
 }
 
+class PingResultDto {
+  final int nodeId;
+  final int ms;
+  final int doneCount;
+  final int total;
+
+  const PingResultDto({
+    required this.nodeId,
+    required this.ms,
+    required this.doneCount,
+    required this.total,
+  });
+
+  factory PingResultDto.fromJson(Map<String, dynamic> json) => PingResultDto(
+        nodeId: (json['node_id'] as num?)?.toInt() ?? 0,
+        ms: (json['ms'] as num?)?.toInt() ?? -1,
+        doneCount: (json['done_count'] as num?)?.toInt() ?? 0,
+        total: (json['total'] as num?)?.toInt() ?? 0,
+      );
+}
+
 class GeoStatusDto {
   final String geoDir;
   final bool geoipExists;

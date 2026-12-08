@@ -18,6 +18,7 @@ abstract class VpnBackend {
   Stream<TrafficStatsDto> watchStats();
   Stream<LogEntryDto> watchLogs();
   Stream<DownloadProgressDto> watchDownloadProgress();
+  Stream<PingResultDto> watchPingResults();
   Future<List<LogEntryDto>> recentLogs();
 
   Future<CoreVersionDto> getCoreVersion();

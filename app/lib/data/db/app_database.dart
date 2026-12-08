@@ -416,6 +416,21 @@ class AppDatabase {
     });
   }
 
+  Future<void> updateSingleNodePing(int nodeId, int pingMs, String pingType) async {
+    final d = await db;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    await d.update(
+      'server_nodes',
+      {
+        'last_ping_ms': pingMs,
+        'last_ping_type': pingType,
+        'last_ping_at': now,
+      },
+      where: 'id = ?',
+      whereArgs: [nodeId],
+    );
+  }
+
   Future<void> updateNodePings(Map<int, int> results, String pingType) async {
     final d = await db;
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;

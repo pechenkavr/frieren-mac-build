@@ -335,10 +335,20 @@ func (s *Server) dispatch(ctx context.Context, req rpcRequest) rpcResponse {
 				}
 			}
 		}
-		if res, okWorker := runPingSubprocess(ctx, p); okWorker {
+		if res, okWorker := runPingSubprocess(ctx, p, func(ev types.PingResultEvent) {
+			s.broadcast("event.ping_result", ev)
+		}); okWorker {
 			return ok(res)
 		}
-		return ok(ping.Batch(ctx, p))
+		return ok(ping.BatchWithProgress(ctx, p, func(nodeID int64, ms, done, total int) {
+			s.broadcast("event.ping_result", types.PingResultEvent{
+				Task:      "ping_result",
+				NodeID:    nodeID,
+				Ms:        ms,
+				DoneCount: done,
+				Total:     total,
+			})
+		}))
 
 	case "geo.update":
 		var p struct {
@@ -376,7 +386,11 @@ func (s *Server) dispatch(ctx context.Context, req rpcRequest) rpcResponse {
 	}
 }
 
-func runPingSubprocess(ctx context.Context, req types.PingBatchRequest) (types.PingBatchResult, bool) {
+func runPingSubprocess(
+	ctx context.Context,
+	req types.PingBatchRequest,
+	onResult func(types.PingResultEvent),
+) (types.PingBatchResult, bool) {
 	exe, err := os.Executable()
 	if err != nil || exe == "" {
 		return types.PingBatchResult{}, false
@@ -385,30 +399,48 @@ func runPingSubprocess(ctx context.Context, req types.PingBatchRequest) (types.P
 	if err != nil {
 		return types.PingBatchResult{}, false
 	}
-	cmd := exec.CommandContext(ctx, exe, "-ping")
+	cmd := exec.CommandContext(ctx, exe, "-ping", "-ping-stream")
 	configureSubprocessCmd(cmd)
 	cmd.Stdin = bytes.NewReader(payload)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
 		return types.PingBatchResult{}, false
 	}
-	var res types.PingBatchResult
-	raw := bytes.TrimSpace(out.Bytes())
-	if err := json.Unmarshal(raw, &res); err != nil {
-		// Fallback: scan lines from bottom in case stdout contained non-JSON warnings.
-		lines := bytes.Split(raw, []byte{'\n'})
-		parsed := false
-		for i := len(lines) - 1; i >= 0; i-- {
-			line := bytes.TrimSpace(lines[i])
-			if bytes.HasPrefix(line, []byte{'{'}) && json.Unmarshal(line, &res) == nil {
-				parsed = true
-				break
-			}
+	if err := cmd.Start(); err != nil {
+		return types.PingBatchResult{}, false
+	}
+
+	var finalRes types.PingBatchResult
+	hasFinal := false
+	scanner := bufio.NewScanner(stdoutPipe)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if !bytes.HasPrefix(line, []byte{'{'}) {
+			continue
 		}
-		if !parsed {
-			return types.PingBatchResult{}, false
+		var packet struct {
+			Type   string                 `json:"type"`
+			Event  *types.PingResultEvent `json:"event"`
+			Result *types.PingBatchResult `json:"result"`
+		}
+		if json.Unmarshal(line, &packet) != nil {
+			continue
+		}
+		if packet.Type == "result" && packet.Event != nil {
+			if onResult != nil {
+				onResult(*packet.Event)
+			}
+		} else if packet.Type == "done" && packet.Result != nil {
+			finalRes = *packet.Result
+			hasFinal = true
 		}
 	}
-	return res, true
+	if err := cmd.Wait(); err != nil && !hasFinal {
+		return types.PingBatchResult{}, false
+	}
+	if !hasFinal {
+		return types.PingBatchResult{}, false
+	}
+	return finalRes, true
 }

@@ -18,6 +18,7 @@ class WindowsVpnBackend implements VpnBackend {
   final _statsCtrl = StreamController<TrafficStatsDto>.broadcast();
   final _logCtrl = StreamController<LogEntryDto>.broadcast();
   final _progressCtrl = StreamController<DownloadProgressDto>.broadcast();
+  final _pingCtrl = StreamController<PingResultDto>.broadcast();
 
   final Map<int, Completer<dynamic>> _pending = {};
   int _nextId = 1;
@@ -185,6 +186,9 @@ class WindowsVpnBackend implements VpnBackend {
       case 'event.download_progress':
         _progressCtrl.add(DownloadProgressDto.fromJson(params));
         break;
+      case 'event.ping_result':
+        _pingCtrl.add(PingResultDto.fromJson(params));
+        break;
     }
   }
 
@@ -276,6 +280,9 @@ class WindowsVpnBackend implements VpnBackend {
   Stream<DownloadProgressDto> watchDownloadProgress() => _progressCtrl.stream;
 
   @override
+  Stream<PingResultDto> watchPingResults() => _pingCtrl.stream;
+
+  @override
   Future<CoreVersionDto> getCoreVersion() async {
     final res = await _call('core.version') as Map<String, dynamic>;
     return CoreVersionDto.fromJson(res);
@@ -339,21 +346,25 @@ class WindowsVpnBackend implements VpnBackend {
     required List<ServerNodeModel> nodes,
     bool allowInsecure = false,
   }) async {
-    final res = await _call('ping.batch', {
-      'ping_type': pingType,
-      'test_url': testUrl,
-      'timeout_ms': 6500,
-      'concurrency': 12,
-      'allow_insecure': allowInsecure,
-      'nodes': nodes
-          .map((n) => {
-                'id': n.id,
-                'address': n.address,
-                'port': n.port,
-                'outbound_json': n.decodedOutbound,
-              })
-          .toList(),
-    }) as Map<String, dynamic>;
+    final res = await _call(
+      'ping.batch',
+      {
+        'ping_type': pingType,
+        'test_url': testUrl,
+        'timeout_ms': 6500,
+        'concurrency': 12,
+        'allow_insecure': allowInsecure,
+        'nodes': nodes
+            .map((n) => {
+                  'id': n.id,
+                  'address': n.address,
+                  'port': n.port,
+                  'outbound_json': n.decodedOutbound,
+                })
+            .toList(),
+      },
+      const Duration(seconds: 55),
+    ) as Map<String, dynamic>;
     final rawMap = res['results'] as Map<String, dynamic>? ?? {};
     return rawMap.map((k, v) => MapEntry(int.parse(k), (v as num).toInt()));
   }
@@ -436,5 +447,6 @@ class WindowsVpnBackend implements VpnBackend {
     await _statsCtrl.close();
     await _logCtrl.close();
     await _progressCtrl.close();
+    await _pingCtrl.close();
   }
 }

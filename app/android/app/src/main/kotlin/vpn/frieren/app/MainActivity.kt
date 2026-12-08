@@ -20,6 +20,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -43,6 +45,7 @@ class MainActivity : FlutterActivity() {
     private var pendingStartJson: String? = null
     private var pendingResult: MethodChannel.Result? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val dnsExecutor = Executors.newCachedThreadPool()
     private val progressBridge = object : ProgressCallback {
         override fun onProgress(progressJSON: String) {
             mainHandler.post { FrierenVpnService.progressSink?.success(progressJSON) }
@@ -50,11 +53,16 @@ class MainActivity : FlutterActivity() {
     }
     private val hostResolverBridge = object : HostResolver {
         override fun resolveHost(host: String): String {
-            return runCatching {
+            val future = dnsExecutor.submit<String> {
                 val addrs = InetAddress.getAllByName(host)
                 val v4 = addrs.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
                 val chosen = if (v4.isNotEmpty()) v4 else addrs.mapNotNull { it.hostAddress }
                 chosen.joinToString(",")
+            }
+            return runCatching {
+                future.get(1500, TimeUnit.MILLISECONDS)
+            }.onFailure {
+                future.cancel(true)
             }.getOrDefault("")
         }
     }

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"frieren.vpn/core/configbuilder"
@@ -42,9 +43,17 @@ func resolveViaHostCallback(host string) []string {
 	return fn(host)
 }
 
+// ResultCallback receives incremental latency updates as each node probe completes.
+type ResultCallback func(nodeID int64, ms, done, total int)
+
 // Batch measures latency across all requested nodes concurrently using one shared
 // Xray instance (eliminating global dnsClient/obm races across concurrent core.New calls).
 func Batch(ctx context.Context, req types.PingBatchRequest) types.PingBatchResult {
+	return BatchWithProgress(ctx, req, nil)
+}
+
+// BatchWithProgress measures latency across nodes and emits each completed node via onResult.
+func BatchWithProgress(ctx context.Context, req types.PingBatchRequest, onResult ResultCallback) types.PingBatchResult {
 	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {
 		timeout = 6 * time.Second
@@ -58,13 +67,31 @@ func Batch(ctx context.Context, req types.PingBatchRequest) types.PingBatchResul
 		testURL = "https://cp.cloudflare.com/generate_204"
 	}
 
-	results := make(map[int64]int, len(req.Nodes))
-	if len(req.Nodes) == 0 {
+	total := len(req.Nodes)
+	results := make(map[int64]int, total)
+	if total == 0 {
 		return types.PingBatchResult{Results: results}
 	}
 
+	var completed atomic.Int64
+	notify := func(nodeID int64, ms int, countDone bool) {
+		if onResult == nil {
+			return
+		}
+		var done int
+		if countDone {
+			done = int(completed.Add(1))
+		} else {
+			done = int(completed.Load())
+		}
+		if done > total {
+			done = total
+		}
+		onResult(nodeID, ms, done, total)
+	}
+
 	if req.PingType == "tcp" || req.PingType == "icmp" {
-		runTCPBatch(ctx, req.Nodes, timeout, concurrency, req.DirectInterface, results)
+		runTCPBatch(ctx, req.Nodes, timeout, concurrency, req.DirectInterface, results, notify)
 		return types.PingBatchResult{Results: results}
 	}
 
@@ -73,24 +100,27 @@ func Batch(ctx context.Context, req types.PingBatchRequest) types.PingBatchResul
 		method = http.MethodHead
 	}
 
-	resolvedHosts := preResolveHosts(ctx, testURL, req.Nodes, req.DirectInterface)
+	// Strict bounded DNS pre-resolution so a stalled resolver never blocks ping startup.
+	dnsCtx, dnsCancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+	resolvedHosts := preResolveHosts(dnsCtx, testURL, req.Nodes, req.DirectInterface)
+	dnsCancel()
+
 	xrayCfg, entries, err := configbuilder.LoadMultiOutboundPingConfig(req.Nodes, resolvedHosts, req.DirectInterface, req.AllowInsecure)
 	if err != nil {
-		runTCPBatch(ctx, req.Nodes, timeout, concurrency, req.DirectInterface, results)
+		runTCPBatch(ctx, req.Nodes, timeout, concurrency, req.DirectInterface, results, notify)
 		return types.PingBatchResult{Results: results}
 	}
 
 	inst, err := core.New(xrayCfg)
 	if err != nil {
-		runTCPBatch(ctx, req.Nodes, timeout, concurrency, req.DirectInterface, results)
+		runTCPBatch(ctx, req.Nodes, timeout, concurrency, req.DirectInterface, results, notify)
 		return types.PingBatchResult{Results: results}
 	}
 	if err := inst.Start(); err != nil {
-		_ = inst.Close()
-		runTCPBatch(ctx, req.Nodes, timeout, concurrency, req.DirectInterface, results)
+		closeCoreWithTimeout(inst, 600*time.Millisecond)
+		runTCPBatch(ctx, req.Nodes, timeout, concurrency, req.DirectInterface, results, notify)
 		return types.PingBatchResult{Results: results}
 	}
-	defer inst.Close()
 
 	entryByID := make(map[int64]configbuilder.PingOutboundEntry, len(entries))
 	for _, e := range entries {
@@ -106,15 +136,25 @@ func Batch(ctx context.Context, req types.PingBatchRequest) types.PingBatchResul
 		wg.Add(1)
 		go func(n types.NodeTarget) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				mu.Lock()
+				results[n.ID] = -1
+				mu.Unlock()
+				notify(n.ID, -1, true)
+				return
+			}
 
 			entry, ok := entryByID[n.ID]
 			var ms int
 			if !ok {
 				ms = -1
 			} else {
-				ms = measureViaSharedCore(ctx, inst, entry.InboundTag, method, testURL, timeout)
+				nodeCtx, nodeCancel := context.WithTimeout(ctx, timeout+2*time.Second)
+				ms = measureViaSharedCore(nodeCtx, inst, entry.InboundTag, method, testURL, timeout)
+				nodeCancel()
 			}
 			mu.Lock()
 			results[n.ID] = ms
@@ -122,22 +162,88 @@ func Batch(ctx context.Context, req types.PingBatchRequest) types.PingBatchResul
 				failedRetry = append(failedRetry, n)
 			}
 			mu.Unlock()
+			notify(n.ID, ms, true)
 		}(node)
 	}
-	wg.Wait()
+
+	workersDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(workersDone)
+	}()
+	select {
+	case <-workersDone:
+	case <-ctx.Done():
+		// Mark any unfinished nodes as -1 cleanly without blocking forever.
+		mu.Lock()
+		for _, n := range req.Nodes {
+			if _, ok := results[n.ID]; !ok {
+				results[n.ID] = -1
+				notify(n.ID, -1, true)
+			}
+		}
+		mu.Unlock()
+	}
+
+	closeCoreWithTimeout(inst, 700*time.Millisecond)
 
 	// Hysteria2 shares a process-wide client cache keyed by host:port inside Xray;
-	// if multiple nodes contended or stalled during batch burst, verify failed ones sequentially.
-	for _, n := range failedRetry {
-		if ctx.Err() != nil {
-			break
+	// verify up to a few failed Hysteria2 nodes concurrently in isolated cores with a short cap.
+	if ctx.Err() == nil && len(failedRetry) > 0 {
+		retrySem := make(chan struct{}, 2)
+		var retryWg sync.WaitGroup
+		retryTimeout := timeout
+		if retryTimeout > 4*time.Second {
+			retryTimeout = 4 * time.Second
 		}
-		if ms := measureSingleIsolated(ctx, n, resolvedHosts, req.DirectInterface, req.AllowInsecure, method, testURL, timeout); ms > 0 {
-			results[n.ID] = ms
+		for _, n := range failedRetry {
+			if ctx.Err() != nil {
+				break
+			}
+			retryWg.Add(1)
+			go func(node types.NodeTarget) {
+				defer retryWg.Done()
+				select {
+				case retrySem <- struct{}{}:
+					defer func() { <-retrySem }()
+				case <-ctx.Done():
+					return
+				}
+				if ms := measureSingleIsolated(ctx, node, resolvedHosts, req.DirectInterface, req.AllowInsecure, method, testURL, retryTimeout); ms > 0 {
+					mu.Lock()
+					results[node.ID] = ms
+					mu.Unlock()
+					notify(node.ID, ms, false)
+				}
+			}(n)
+		}
+		retryDone := make(chan struct{})
+		go func() {
+			retryWg.Wait()
+			close(retryDone)
+		}()
+		select {
+		case <-retryDone:
+		case <-ctx.Done():
 		}
 	}
 
 	return types.PingBatchResult{Results: results}
+}
+
+func closeCoreWithTimeout(inst *core.Instance, maxWait time.Duration) {
+	if inst == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		_ = inst.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(maxWait):
+	}
 }
 
 func isHysteriaOutbound(raw json.RawMessage) bool {
@@ -174,10 +280,10 @@ func measureSingleIsolated(
 		return -1
 	}
 	if err := inst.Start(); err != nil {
-		_ = inst.Close()
+		closeCoreWithTimeout(inst, 500*time.Millisecond)
 		return -1
 	}
-	defer inst.Close()
+	defer closeCoreWithTimeout(inst, 500*time.Millisecond)
 	return measureViaSharedCore(subCtx, inst, entries[0].InboundTag, method, testURL, subTimeout)
 }
 
@@ -188,6 +294,7 @@ func runTCPBatch(
 	concurrency int,
 	directIf string,
 	results map[int64]int,
+	notify func(nodeID int64, ms int, countDone bool),
 ) {
 	var mu sync.Mutex
 	sem := make(chan struct{}, concurrency)
@@ -196,15 +303,32 @@ func runTCPBatch(
 		wg.Add(1)
 		go func(n types.NodeTarget) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				mu.Lock()
+				results[n.ID] = -1
+				mu.Unlock()
+				notify(n.ID, -1, true)
+				return
+			}
 			ms := tcpPing(ctx, n.Address, n.Port, timeout, directIf)
 			mu.Lock()
 			results[n.ID] = ms
 			mu.Unlock()
+			notify(n.ID, ms, true)
 		}(node)
 	}
-	wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 func measureViaSharedCore(
@@ -319,8 +443,22 @@ func preResolveHosts(ctx context.Context, testURL string, nodes []types.NodeTarg
 			}
 		}(host)
 	}
-	wg.Wait()
-	return hosts
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	mu.Lock()
+	out := make(map[string][]string, len(hosts))
+	for k, v := range hosts {
+		out[k] = v
+	}
+	mu.Unlock()
+	return out
 }
 
 func resolveHostIPv4Multi(ctx context.Context, host, directIf string) []string {

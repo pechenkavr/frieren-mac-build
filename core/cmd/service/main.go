@@ -7,7 +7,9 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+	"time"
 
 	"frieren.vpn/core/engine"
 	"frieren.vpn/core/ipc"
@@ -25,6 +27,7 @@ func (nopXrayLog) Handle(xlog.Message) {}
 func main() {
 	consoleMode := flag.Bool("console", false, "run in foreground console mode instead of OS service")
 	pingWorker := flag.Bool("ping", false, "run isolated batch ping worker reading JSON from stdin")
+	pingStream := flag.Bool("ping-stream", false, "stream NDJSON ping events before final summary line")
 	pipePath := flag.String("pipe", ipc.DefaultPipePath, "IPC pipe/socket path")
 	geoDir := flag.String("geodir", "", "path to directory containing geosite.dat and geoip.dat")
 	parentPid := flag.Int("parent-pid", 0, "optional UI parent PID; daemon exits cleanly if parent dies")
@@ -40,7 +43,43 @@ func main() {
 		if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
 			log.Fatalf("ping decode error: %v", err)
 		}
-		res := ping.Batch(context.Background(), req)
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		var outMu sync.Mutex
+		res := ping.BatchWithProgress(ctx, req, func(nodeID int64, ms, done, total int) {
+			if !*pingStream {
+				return
+			}
+			line, _ := json.Marshal(struct {
+				Type  string                `json:"type"`
+				Event types.PingResultEvent `json:"event"`
+			}{
+				Type: "result",
+				Event: types.PingResultEvent{
+					Task:      "ping_result",
+					NodeID:    nodeID,
+					Ms:        ms,
+					DoneCount: done,
+					Total:     total,
+				},
+			})
+			outMu.Lock()
+			_, _ = realStdout.Write(append(line, '\n'))
+			outMu.Unlock()
+		})
+		if *pingStream {
+			doneLine, _ := json.Marshal(struct {
+				Type   string                `json:"type"`
+				Result types.PingBatchResult `json:"result"`
+			}{
+				Type:   "done",
+				Result: res,
+			})
+			outMu.Lock()
+			_, _ = realStdout.Write(append(doneLine, '\n'))
+			outMu.Unlock()
+			return
+		}
 		if err := json.NewEncoder(realStdout).Encode(res); err != nil {
 			log.Fatalf("ping encode error: %v", err)
 		}

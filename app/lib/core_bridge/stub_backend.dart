@@ -9,6 +9,7 @@ class StubVpnBackend implements VpnBackend {
   final _statsCtrl = StreamController<TrafficStatsDto>.broadcast();
   final _logCtrl = StreamController<LogEntryDto>.broadcast();
   final _progressCtrl = StreamController<DownloadProgressDto>.broadcast();
+  final _pingCtrl = StreamController<PingResultDto>.broadcast();
 
   @override
   Future<void> init() async {}
@@ -47,6 +48,9 @@ class StubVpnBackend implements VpnBackend {
 
   @override
   Stream<DownloadProgressDto> watchDownloadProgress() => _progressCtrl.stream;
+
+  @override
+  Stream<PingResultDto> watchPingResults() => _pingCtrl.stream;
 
   @override
   Future<CoreVersionDto> getCoreVersion() async => const CoreVersionDto();
@@ -101,5 +105,6 @@ class StubVpnBackend implements VpnBackend {
     await _statsCtrl.close();
     await _logCtrl.close();
     await _progressCtrl.close();
+    await _pingCtrl.close();
   }
 }

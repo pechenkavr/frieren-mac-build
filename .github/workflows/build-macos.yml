@@ -7,18 +7,22 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.36 or 1.0.36-beta)"
+        description: "Release version (e.g. 1.0.37 or 1.0.37-beta)"
         required: true
-        default: "1.0.36"
+        default: "1.0.37"
       build_number:
         description: "Numeric build number"
         required: true
-        default: "100"
+        default: "200"
+
+concurrency:
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-macos:
     name: Build macOS Universal Installer (.dmg)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
