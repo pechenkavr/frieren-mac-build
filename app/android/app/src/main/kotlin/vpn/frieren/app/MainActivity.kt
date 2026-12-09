@@ -121,6 +121,10 @@ class MainActivity : FlutterActivity() {
                         val geoDir = call.argument<String>("geo_dir") ?: ""
                         if (geoDir.isNotEmpty()) {
                             Mobile.setGeoDir(geoDir)
+                            getSharedPreferences(FrierenVpnService.PREFS_NAME, MODE_PRIVATE)
+                                .edit()
+                                .putString(FrierenVpnService.KEY_GEO_DIR, geoDir)
+                                .apply()
                         }
                         Mobile.setProgressCallback(progressBridge)
                         Mobile.setHostResolver(hostResolverBridge)

@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.37 or 1.0.37-beta)"
+        description: "Release version (e.g. 1.0.38 or 1.0.38-beta)"
         required: true
-        default: "1.0.37"
+        default: "1.0.38"
       build_number:
         description: "Numeric build number"
         required: true
-        default: "200"
+        default: "201"
 
 concurrency:
   group: build-macos-${{ github.ref }}
@@ -76,22 +76,103 @@ jobs:
         run: |
           REL_VER="${{ github.event.inputs.version || github.ref_name }}"
           REL_VER="${REL_VER#v}"
+          BUILD_NUM="${{ github.event.inputs.build_number }}"
+          if [ -z "$BUILD_NUM" ]; then
+            BUILD_NUM="$((200 + ${{ github.run_number }}))"
+          fi
           flutter pub get
           if [ ! -d macos ]; then flutter create --org vpn.frieren --platforms=macos .; fi
-          flutter build macos --release --build-name="$REL_VER" --build-number="${{ github.event.inputs.build_number || github.run_number }}"
+
+          # Brand macOS bundle: app name, universal arm64+x86_64 archs, Info.plist URL schemes, and AppIcon from app_icon.jpg
+          python3 - <<'PY'
+          import json, pathlib, re, subprocess
+
+          app_dir = pathlib.Path(".")
+          pbx = app_dir / "macos/Runner.xcodeproj/project.pbxproj"
+          if pbx.is_file():
+              txt = pbx.read_text(encoding="utf-8")
+              txt = re.sub(r"ONLY_ACTIVE_ARCH\s*=\s*YES;", "ONLY_ACTIVE_ARCH = NO;", txt)
+              pbx.write_text(txt, encoding="utf-8")
+
+          info_cfg = app_dir / "macos/Runner/Configs/AppInfo.xcconfig"
+          if info_cfg.is_file():
+              cfg_txt = info_cfg.read_text(encoding="utf-8")
+              cfg_txt = re.sub(r"^PRODUCT_NAME\s*=.*$", "PRODUCT_NAME = FrierenVPN App", cfg_txt, flags=re.M)
+              info_cfg.write_text(cfg_txt, encoding="utf-8")
+
+          for ent_name in ("Release.entitlements", "DebugProfile.entitlements"):
+              ent_path = app_dir / "macos/Runner" / ent_name
+              if ent_path.is_file():
+                  ent_txt = ent_path.read_text(encoding="utf-8")
+                  ent_txt = re.sub(
+                      r"(<key>com\.apple\.security\.app-sandbox</key>\s*)<true\s*/>",
+                      r"\1<false/>",
+                      ent_txt,
+                  )
+                  ent_path.write_text(ent_txt, encoding="utf-8")
+
+          plist_path = app_dir / "macos/Runner/Info.plist"
+          if plist_path.is_file():
+              import plistlib
+              with plist_path.open("rb") as pf:
+                  pl = plistlib.load(pf)
+              pl["CFBundleDisplayName"] = "FrierenVPN App"
+              pl["CFBundleName"] = "FrierenVPN App"
+              pl.setdefault("CFBundleURLTypes", []).append({
+                  "CFBundleTypeRole": "Editor",
+                  "CFBundleURLName": "vpn.frieren.app",
+                  "CFBundleURLSchemes": ["frierenvpn", "happ"],
+              })
+              with plist_path.open("wb") as pf:
+                  plistlib.dump(pl, pf)
+
+          icon_src = app_dir / "assets/icons/app_icon.jpg"
+          icon_dir = app_dir / "macos/Runner/Assets.xcassets/AppIcon.appiconset"
+          contents_json = icon_dir / "Contents.json"
+          if icon_src.is_file() and contents_json.is_file():
+              meta = json.loads(contents_json.read_text(encoding="utf-8"))
+              for img in meta.get("images", []):
+                  fn = img.get("filename")
+                  size_str = img.get("size", "")
+                  scale_str = img.get("scale", "1x")
+                  if not fn or "x" not in size_str:
+                      continue
+                  base_px = int(size_str.split("x")[0])
+                  scale = int(scale_str.rstrip("x") or "1")
+                  px = base_px * scale
+                  out_path = icon_dir / fn
+                  subprocess.run(
+                      ["sips", "-s", "format", "png", "-z", str(px), str(px), str(icon_src), "--out", str(out_path)],
+                      check=True,
+                      stdout=subprocess.DEVNULL,
+                  )
+          PY
+
+          flutter build macos --release \
+            --build-name="$REL_VER" \
+            --build-number="$BUILD_NUM" \
+            --dart-define="FRIEREN_APP_VERSION=$REL_VER" \
+            --dart-define="FRIEREN_APP_BUILD=$BUILD_NUM"
 
           APP_BUNDLE="$(find build/macos/Build/Products/Release -maxdepth 1 -name '*.app' | head -n1)"
           if [ -z "$APP_BUNDLE" ]; then
             echo "Built .app bundle not found" >&2
             exit 1
           fi
+
           mkdir -p "$APP_BUNDLE/Contents/Resources/core"
           cp ../core/build/frieren-service "$APP_BUNDLE/Contents/Resources/core/"
           chmod +x "$APP_BUNDLE/Contents/Resources/core/frieren-service"
           lipo -info "$APP_BUNDLE/Contents/MacOS/"* || true
 
           mkdir -p ../dmg_root
-          cp -R "$APP_BUNDLE" "../dmg_root/FrierenVPN App.app"
+          ditto "$APP_BUNDLE" "../dmg_root/FrierenVPN App.app"
+          STAGED_APP="../dmg_root/FrierenVPN App.app"
+          xattr -cr "$STAGED_APP" || true
+          codesign --force --sign - "$STAGED_APP/Contents/Resources/core/frieren-service"
+          codesign --force --deep --sign - "$STAGED_APP"
+          codesign --verify --deep --strict --verbose=2 "$STAGED_APP"
+
           ln -s /Applications "../dmg_root/Applications"
           hdiutil create -volname "FrierenVPN App" -srcfolder ../dmg_root -ov -format UDZO "../FrierenVPN-App-${REL_VER}.dmg"
 
@@ -115,6 +196,10 @@ jobs:
           fi
           REL_VER="${{ github.event.inputs.version || github.ref_name }}"
           REL_VER="${REL_VER#v}"
+          BUILD_NUM="${{ github.event.inputs.build_number }}"
+          if [ -z "$BUILD_NUM" ]; then
+            BUILD_NUM="$((200 + ${{ github.run_number }}))"
+          fi
           DMG_FILE="$(find . -maxdepth 1 -name 'FrierenVPN-App-*.dmg' | head -n1)"
 
           mkdir -p ~/.ssh updates_out
@@ -125,7 +210,7 @@ jobs:
 
           python3 scripts/generate_release_manifest.py \
             --version "$REL_VER" \
-            --build "${{ github.event.inputs.build_number || github.run_number }}" \
+            --build "$BUILD_NUM" \
             --dist-dir updates_out \
             --macos-file "$DMG_FILE"
 

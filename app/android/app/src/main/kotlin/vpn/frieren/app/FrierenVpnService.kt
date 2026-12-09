@@ -31,9 +31,11 @@ import mobile.HostResolver
 import mobile.Mobile
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class FrierenVpnService : VpnService(), CoreCallback {
     companion object {
@@ -44,7 +46,8 @@ class FrierenVpnService : VpnService(), CoreCallback {
         const val PREFS_NAME = "frieren_vpn_prefs"
         const val KEY_LAST_SERVER = "last_server_name"
         const val KEY_LAST_LOCALE = "last_locale"
-        private const val KEY_LAST_REQUEST_JSON = "last_request_json"
+        const val KEY_LAST_REQUEST_JSON = "last_request_json"
+        const val KEY_GEO_DIR = "geo_dir"
         private const val KEY_SWITCH_NODES_JSON = "switch_nodes_json"
         private const val KEY_CURRENT_NODE_ID = "current_node_id"
         private const val CHANNEL_ID = "frieren_vpn_channel"
@@ -63,6 +66,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val tunnelExecutor = Executors.newSingleThreadExecutor()
+    private val dnsExecutor = Executors.newCachedThreadPool()
 
     @Volatile
     private var opGeneration: Long = 0L
@@ -101,16 +105,24 @@ class FrierenVpnService : VpnService(), CoreCallback {
         Mobile.setCallback(this)
         Mobile.setHostResolver(object : HostResolver {
             override fun resolveHost(host: String): String {
-                return runCatching {
+                val future = dnsExecutor.submit<String> {
                     val addrs = InetAddress.getAllByName(host)
                     val v4 = addrs.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
                     val chosen = if (v4.isNotEmpty()) v4 else addrs.mapNotNull { it.hostAddress }
                     chosen.joinToString(",")
+                }
+                return runCatching {
+                    future.get(1500, TimeUnit.MILLISECONDS)
+                }.onFailure {
+                    future.cancel(true)
                 }.getOrDefault("")
             }
         })
         ensureChannel()
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedGeo = prefs.getString(KEY_GEO_DIR, null)
+        val effectiveGeo = if (!savedGeo.isNullOrBlank()) savedGeo else File(filesDir, "geo").absolutePath
+        runCatching { Mobile.setGeoDir(effectiveGeo) }
         currentServerName = prefs.getString(KEY_LAST_SERVER, "FrierenVPN App") ?: "FrierenVPN App"
         currentNodeId = prefs.getLong(KEY_CURRENT_NODE_ID, -1L)
         isEn = prefs.getString(KEY_LAST_LOCALE, "ru") == "en"

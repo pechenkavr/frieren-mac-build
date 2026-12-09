@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.37 or 1.0.37-beta)"
+        description: "Release version (e.g. 1.0.38 or 1.0.38-beta)"
         required: true
-        default: "1.0.37"
+        default: "1.0.38"
       build_number:
         description: "Numeric build number"
         required: true
-        default: "200"
+        default: "201"
 
 jobs:
   build-android:
@@ -159,7 +159,11 @@ jobs:
           fi
           echo "EFFECTIVE_BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
           flutter pub get
-          flutter build apk --release --build-name="$REL_VER" --build-number="$BUILD_NUM"
+          flutter build apk --release \
+            --build-name="$REL_VER" \
+            --build-number="$BUILD_NUM" \
+            --dart-define="FRIEREN_APP_VERSION=$REL_VER" \
+            --dart-define="FRIEREN_APP_BUILD=$BUILD_NUM"
           APK_OUT="build/app/outputs/flutter-apk/app-release.apk"
           BT_DIR="$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n1)"
           "${BT_DIR}/zipalign" -c -P 16 4 "$APK_OUT"
@@ -265,7 +269,11 @@ jobs:
           echo "EFFECTIVE_BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
           flutter pub get
           if [ ! -d linux ]; then flutter create --org vpn.frieren --platforms=linux .; fi
-          flutter build linux --release --build-name="$REL_VER" --build-number="$BUILD_NUM"
+          flutter build linux --release \
+            --build-name="$REL_VER" \
+            --build-number="$BUILD_NUM" \
+            --dart-define="FRIEREN_APP_VERSION=$REL_VER" \
+            --dart-define="FRIEREN_APP_BUILD=$BUILD_NUM"
 
           PKG_DIR="../deb_pkg"
           mkdir -p "$PKG_DIR/DEBIAN" "$PKG_DIR/opt/frieren-vpn-app/core" "$PKG_DIR/usr/bin" "$PKG_DIR/usr/share/applications" "$PKG_DIR/usr/share/pixmaps"

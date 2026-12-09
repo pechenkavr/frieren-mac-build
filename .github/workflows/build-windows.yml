@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.37 or 1.0.37-beta)"
+        description: "Release version (e.g. 1.0.38 or 1.0.38-beta)"
         required: true
-        default: "1.0.37"
+        default: "1.0.38"
       build_number:
         description: "Numeric build number"
         required: true
-        default: "200"
+        default: "201"
 
 jobs:
   build-windows:
@@ -63,10 +63,10 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($rawVer)) { $rawVer = "${{ github.ref_name }}" }
           $relVer = $rawVer.TrimStart('v')
           $buildNum = "${{ github.event.inputs.build_number }}"
-          if ([string]::IsNullOrWhiteSpace($buildNum)) { $buildNum = "${{ github.run_number }}" }
+          if ([string]::IsNullOrWhiteSpace($buildNum)) { $buildNum = [string](200 + [int]"${{ github.run_number }}") }
 
           flutter pub get
-          flutter build windows --release --build-name="$relVer" --build-number="$buildNum"
+          flutter build windows --release --build-name="$relVer" --build-number="$buildNum" --dart-define="FRIEREN_APP_VERSION=$relVer" --dart-define="FRIEREN_APP_BUILD=$buildNum"
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Compile Inno Setup Installer (.exe)
@@ -124,7 +124,10 @@ jobs:
           fi
           REL_VER="${{ github.event.inputs.version || github.ref_name }}"
           REL_VER="${REL_VER#v}"
-          BUILD_NUM="${{ github.event.inputs.build_number || github.run_number }}"
+          BUILD_NUM="${{ github.event.inputs.build_number }}"
+          if [ -z "$BUILD_NUM" ]; then
+            BUILD_NUM="$((200 + ${{ github.run_number }}))"
+          fi
           EXE_FILE="$(find dist/windows -maxdepth 1 -name 'FrierenVPN-App-Setup-*-x64.exe' | head -n1)"
           if [ -z "$EXE_FILE" ]; then
             echo "Windows installer .exe not found" >&2
