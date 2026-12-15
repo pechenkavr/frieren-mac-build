@@ -1,57 +1,64 @@
-# FrierenVPN — Полная инструкция по пушу, сборке, деплою и релизу (актуально для `1.0.36`)
+# FrierenVPN — Полная инструкция по пушу, сборке, деплою и релизу (актуально для `1.0.38+201`)
 
-Документ описывает всю инфраструктуру проекта, порядок обновления версий, команды для `git`, CI/CD-пайплайны на Gitea и GitHub, постоянную подпись Android APK, выкладку сайта и перечень ключевых изменений вплоть до `1.0.36`.
+Документ описывает актуальную архитектуру серверов (Edge Web VPS + Media/Data VPS через SSH-туннель), порядок обновления версий, правила `git push` без конфликта тегов, CI/CD-пайплайны на Gitea и GitHub, подпись Android APK, сборку macOS/Windows/Linux, выкладку сайта и сводку изменений вплоть до `1.0.38`.
 
 ---
 
 ## 1. Репозитории и окружение
 
-На диске находятся два независимых git-репозитория:
+На диске находятся три независимых git-репозитория:
 
 | Локальная папка | Назначение | Remotes |
 |---|---|---|
 | `c:\Frieren VPN project\frieren_app` | Клиент (Flutter), ядро (Go + Xray + tun2socks), установщики, CI-воркфлоу | `origin` -> `https://git.nokotan.ru/FrierenVPN/frieren-apps.git` (Gitea)<br>`github` -> `https://github.com/pechenkavr/frieren-mac-build.git` (GitHub, **Public**) |
-| `c:\Frieren VPN project\frieren_app_site` | Лендинг загрузки (`download.frieren.lol`), Nginx-конфиг, Caddyfile, Dockerfile | `origin` -> `https://git.nokotan.ru/FrierenVPN/frieren-app-site.git` (Gitea) |
+| `c:\Frieren VPN project\frieren_app_site` | Лендинг загрузки (`download.frieren.lol`), Nginx-конфиг, Dockerfile | `origin` -> `https://git.nokotan.ru/FrierenVPN/frieren-app-site.git` (Gitea) |
+| `c:\Frieren VPN project\frieren_main_site` | Главный сайт, BFF-кабинет и песочница (`frieren.lol`, включается после готовности БД) | `origin` -> `https://git.nokotan.ru/FrierenVPN/frieren-main-site.git` (Gitea) |
 
 > **Важно про GitHub-репозиторий (`frieren-mac-build`):**
-> Репозиторий на GitHub должен оставаться **Public**, чтобы сборка на раннерах `macos-latest` (ARM64) и `windows-latest` не блокировалась платным лимитом приватного биллинга.
+> Репозиторий на GitHub должен оставаться **Public**, чтобы сборка на раннерах `macos-15-intel` и `windows-latest` не блокировалась лимитом приватного биллинга.
 
 ---
 
-## 2. Инфраструктура сервера обновлений и сайта
+## 2. Двухсерверная инфраструктура (Edge VPS + Media/Data VPS)
 
-- **Сервер:** `media.frieren.lol`, SSH-порт **`10000`**, пользователь **`root`**
-- **Домены (прописаны в `deploy/Caddyfile`):**
-  - `https://download.frieren.lol` -> проксирует на Docker-контейнер `frieren-web:80`
-  - `https://updates.frieren.lol/` -> `302` редирект на `https://download.frieren.lol`, пути `/updates/*` -> `frieren-web:80`
-- **Контейнер `frieren-web` (`docker-compose.yml`):**
-  - Каталог на сервере: `/opt/frieren-app-site`
-  - Слушает: `127.0.0.1:18080:80`
-  - Примонтированный том с релизами: `/var/www/frieren-updates/updates` -> `/usr/share/nginx/html/updates`
+Чтобы веб-домены находились на DMCA-ignored/абузоустойчивом фронте, а тяжёлые файлы релизов, БД, бот и ключи подписи оставались на сервере хранения, используется разделение на 2 сервера, связанных зашифрованным `autossh`-туннелем:
+
+### Сервер 1 — Web Edge VPS (`root@aasc`, IP `91.229.239.216`)
+- **ОС и ресурсы:** Debian 13, 1 vCPU, 1.5 GB RAM (+ `/swapfile` 2 GB), 10 GB SSD.
+- **Фаервол UFW:** открыты только `OpenSSH`, `80/tcp`, `443/tcp`.
+- **Cloudflare DNS:** для `download.frieren.lol` и `updates.frieren.lol` — A-запись `91.229.239.216`, режим **Proxied** (оранжевое облако), SSL/TLS в режиме **Full**.
+- **Системный Nginx + Certbot (`/etc/nginx/sites-available/frieren-web`):**
+  - `https://download.frieren.lol` -> проксирует статику сайта на локальный Docker-контейнер `frieren-app-site` (`127.0.0.1:18080`).
+  - `https://download.frieren.lol/updates/*` и `https://updates.frieren.lol/updates/*` -> проксируют через SSH-туннель на `127.0.0.1:18081` (Nginx на Media-сервере).
+  - `https://updates.frieren.lol/` -> `302` редирект на `https://download.frieren.lol`.
+- **Постоянный туннель `frieren-tunnel.service` (`autossh`, ключ `/root/.ssh/id_old_db` -> `root@31.77.151.250:10000`):**
+  - `-L 127.0.0.1:9090:127.0.0.1:9090` (`FrierenDB v2`)
+  - `-L 127.0.0.1:9091:127.0.0.1:9091` (`frieren_payments v2`)
+  - `-L 127.0.0.1:18081:127.0.0.1:18080` (раздача `/var/www/frieren-updates/updates` с Media-сервера)
+  - `-R 127.0.0.1:14180:127.0.0.1:4180` (обратный проброс будущего `frieren_main_site` на порт `4180`)
+
+### Сервер 2 — Media & Data VPS (`root@media`, IP `31.77.151.250`, SSH порт `10000`)
+- **Хранилище релизов (`/var/www/frieren-updates/updates`):** сюда CI из `frieren-apps` продолжает заливать установщики и `versions.json`, поэтому 10 GB диск Edge VPS не забивается.
+- **Локальный Nginx (`/etc/nginx/conf.d/frieren-updates-local.conf`):** слушает строго `127.0.0.1:18080` (снаружи не торчит), отдаёт `/updates/versions.json` и `/updates/mirrors.json` с `Cache-Control: no-store, max-age=0` + CORS `*`, а `/updates/files/*` с `Accept-Ranges: bytes` и `Cache-Control: no-cache, must-revalidate`.
 - **Постоянный Android release keystore (вне веб-корня и вне Git):**
-  - Хранится на сервере по пути `/root/.frieren-signing/frieren-release.jks` (`chmod 600`) вместе с `/root/.frieren-signing/keystore.env`.
-  - Если его ещё нет, Gitea Actions создаёт его автоматически при первой сборке через `keytool` (срок действия 100 лет, PKCS12), а затем использует на всех последующих версиях.
-  - Альтернативно поддерживаются явные секреты CI: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEYSTORE_ALIAS`, `ANDROID_KEY_PASSWORD` или локальный `app/android/key.properties`.
-- **Кэширование в Nginx (`deploy/nginx.conf`):**
-  - `/updates/versions.json` и `/updates/mirrors.json`: `Cache-Control: no-store, max-age=0`, CORS `*`
-  - `/updates/files/*`: `Accept-Ranges: bytes`, `Cache-Control: no-cache, must-revalidate`, CORS `*`
-  - `/assets/*`: `Cache-Control: public, max-age=604800`
-  - Остальные файлы сайта (`/css/styles.css`, `/js/app.js`, `/index.html`): отдаются напрямую из образа `frieren-web`
+  - Хранится по пути `/root/.frieren-signing/frieren-release.jks` (`chmod 600`) вместе с `/root/.frieren-signing/keystore.env`.
+  - Все сборки начиная с `1.0.36` подписываются этим ключом (`v1 + v2 + v3`), чтобы обновления на Android устанавливались поверх установленного приложения.
 
 ---
 
 ## 3. Где зашита версия и что менять при новом релизе
 
-Перед выпуском нового патча обновите версию и **монотонно растущий `build_number` (>= 100)** в **7 файлах `frieren_app`** (и при желании fallback в `frieren_app_site`):
+Начиная с `1.0.38`, `FrierenAppMeta` читает версию и номер сборки из `--dart-define=FRIEREN_APP_VERSION` и `--dart-define=FRIEREN_APP_BUILD`, которые автоматически прокидывают все CI-воркфлоу при сборке по тегу `vX.Y.Z` или ручному запуску. При ручной/локальной сборке без `--dart-define` используются fallback-значения из кода.
 
-1. `frieren_app/app/pubspec.yaml` -> `version: X.Y.Z+B` (сейчас `1.0.36+100`)
-2. `frieren_app/app/lib/features/about/app_update_service.dart` -> `appVersion = 'X.Y.Z'`, `appBuild = B`, `appVersionDisplay = 'X.Y.Z ($appBuild)'`
-3. `frieren_app/installer/windows/frieren_vpn.iss` -> `#define MyAppVersion "X.Y.Z"`
-4. `frieren_app/scripts/publish_windows.ps1` -> `[string]$Version = "X.Y.Z"`, `[int]$BuildNumber = B`
-5. `frieren_app/.gitea/workflows/release-build.yml` -> `inputs.version.default` и `inputs.build_number.default` *(при сборке по тегу автоматически берётся `$((100 + github.run_number))`)*
-6. `frieren_app/.github/workflows/build-macos.yml` -> `inputs.version.default` и `inputs.build_number.default`
-7. `frieren_app/.github/workflows/build-windows.yml` -> `inputs.version.default` и `inputs.build_number.default`
-8. *(Опционально, как fallback при недоступности манифеста)* `frieren_app_site/js/app.js` -> строка `version: latestVer || rel?.version || 'X.Y.Z'`
+Перед выпуском нового патча обновите:
+
+1. `frieren_app/app/pubspec.yaml` -> `version: X.Y.Z+B` (сейчас `1.0.38+201`)
+2. `frieren_app/app/lib/features/about/app_update_service.dart` -> fallback `defaultValue: 'X.Y.Z'` и `defaultValue: B` в `FrierenAppMeta`
+3. `frieren_app/.gitea/workflows/release-build.yml` -> `inputs.version.default` и `inputs.build_number.default` *(при сборке тегом `build_number` берётся как `200 + github.run_number`)*
+4. `frieren_app/.github/workflows/build-macos.yml` -> `inputs.version.default` и `inputs.build_number.default`
+5. `frieren_app/.github/workflows/build-windows.yml` -> `inputs.version.default` и `inputs.build_number.default`
+6. *(При локальной Windows-сборке)* `frieren_app/scripts/publish_windows.ps1` и `frieren_app/installer/windows/frieren_vpn.iss` — передавать `-Version "X.Y.Z" -BuildNumber B` (или обновить дефолты)
+7. *(Опционально, как fallback при недоступности `versions.json`)* `frieren_app_site/js/app.js` -> `FALLBACK_MANIFEST`
 
 ---
 
@@ -94,58 +101,56 @@ node preview-server.js
 
 ---
 
-## 5. Как работает CI/CD и как правильно собирать и публиковать релиз
+## 5. Как работает CI/CD и как правильно пушить
 
 ### Как устроена публикация в `versions.json`
-Все сборочные воркфлоу вызывают `scripts/generate_release_manifest.py`. Скрипт:
-1. Скачивает текущий `versions.json` с сервера `media.frieren.lol:10000` (`/var/www/frieren-updates/updates/versions.json`).
+Все сборочные воркфлоу вызывают `scripts/generate_release_manifest.py --keep-last 24`. Скрипт:
+1. Скачивает текущий `versions.json` с Media-сервера (`31.77.151.250:10000`, `/var/www/frieren-updates/updates/versions.json`).
 2. Добавляет/обновляет артефакт **только своей платформы**, сохраняя записи остальных ОС нетронутыми.
 3. Обновляет `latest.<os>` на новую версию **только после того, как бинарник реально залит** на сервер.
+4. На сайте `app.js` дополнительно ищет последний релиз с валидным артефактом (`size > 0`) для каждой платформы, поэтому если на новую версию собраны Android/Windows/Linux, а macOS ещё нет, карточка macOS всё равно отдаст последнюю рабочую `.dmg`.
 
 ### Карта воркфлоу и секретов
 
 | Платформа | Где запускается | Воркфлоу | Триггеры | Необходимые Secrets |
 |---|---|---|---|---|
 | **Android (`.apk`) + Linux (`.deb`)** | Gitea Actions (`prunner-ubuntu`) | `frieren_app/.gitea/workflows/release-build.yml` | Тег `v*` или `workflow_dispatch` | `UPDATES_SSH_KEY` *(опц.: `ANDROID_KEYSTORE_*`, `UPDATES_HOST/PORT/USER/PATH`)* |
-| **macOS Universal (`.dmg`)** | GitHub Actions (`macos-latest`) | `frieren_app/.github/workflows/build-macos.yml` | Тег `v*` или `workflow_dispatch` | `UPDATES_SSH_KEY` *(опц.: `UPDATES_HOST/PORT/USER/PATH`)* |
+| **macOS Universal (`.dmg`)** | GitHub Actions (`macos-15-intel`) | `frieren_app/.github/workflows/build-macos.yml` | Тег `v*` или `workflow_dispatch` | `UPDATES_SSH_KEY` *(опц.: `UPDATES_HOST/PORT/USER/PATH`)* |
 | **Windows x64 (`.exe`)** | GitHub Actions (`windows-latest`) | `frieren_app/.github/workflows/build-windows.yml` | Тег `v*` или `workflow_dispatch` | `UPDATES_SSH_KEY` *(опц.: `UPDATES_HOST/PORT/USER/PATH`)* |
-| **Сайт `download.frieren.lol`** | Gitea Actions (`prunner-ubuntu`) | `frieren_app_site/.gitea/workflows/docker-publish.yml` | Push в `main` или `workflow_dispatch` | `DOCKER_USER`, `DOCKER_PASSWORD` *(опц.: `DEPLOY_SSH_KEY`)* |
+| **Сайт `download.frieren.lol`** | Gitea Actions (`prunner-ubuntu`) | `frieren_app_site/.gitea/workflows/docker-publish.yml` | Push в `main` или `workflow_dispatch` | `DOCKER_USER`, `DOCKER_PASSWORD` |
 
-> **Важно:** обычный `git push origin main` / `git push github main` в `frieren_app` **НЕ запускает** релизные сборки! Релизные воркфлоу запускаются либо **пушем тега `vX.Y.Z`**, либо **вручную через `Run workflow` (`workflow_dispatch`)**.
+> **Критичные правила `git push` для `frieren_app`:**
+> 1. Обычный `git push origin main` / `git push github main` **НЕ запускает** релизные сборки! Релизные воркфлоу запускаются пушем тега `vX.Y.Z` или вручную через `Run workflow` (`workflow_dispatch`).
+> 2. **НИКОГДА не используйте `git push origin --tags`**, если раньше локально передвигал теги или какой-то старый тег уже есть на remote: Git выдаст `rejected (already exists)` на старый тег. Пушьте **только конкретную ветку и новый тег**: `git push origin main vX.Y.Z` и `git push github main vX.Y.Z`.
 
-### Сценарий выкатки кода и релиза
-
-#### Вариант A — Через тег (все 4 ОС стартуют автоматически)
+### Вариант A — Релиз через тег (все 4 ОС стартуют автоматически)
 ```powershell
 cd "c:\Frieren VPN project\frieren_app"
 git add -A
 git commit -m "release: vX.Y.Z"
-git push origin main
-git push github main
-
 git tag vX.Y.Z
-git push origin vX.Y.Z
-git push github vX.Y.Z
+git push origin main vX.Y.Z
+git push github main vX.Y.Z
 ```
-*(В Gitea при сборке тегом `EFFECTIVE_BUILD_NUM` автоматически считается как `$((100 + github.run_number))`, чтобы `versionCode` на Android всегда рос монотонно.)*
+*(В CI при сборке тегом `EFFECTIVE_BUILD_NUM` автоматически считается как `200 + github.run_number`, чтобы `versionCode` на Android всегда рос монотонно.)*
 
-#### Вариант Б — Ручной запуск (`Run workflow`) после `git push`
-1. Запушить коммит в **оба** remote:
-   ```powershell
-   cd "c:\Frieren VPN project\frieren_app"
-   git add -A
-   git commit -m "chore: release X.Y.Z"
-   git push origin main
-   git push github main
-   ```
-2. В **Gitea** (`git.nokotan.ru/FrierenVPN/frieren-apps` -> Actions -> `Release Build & Publish (Android + Linux)`) нажать **Run workflow** с нужными `version` и `build_number`.
-3. В **GitHub** (`github.com/pechenkavr/frieren-mac-build` -> Actions) запустить **`Build & Publish macOS Universal (.dmg)`** и/или **`Build & Publish Windows Installer (.exe)`** (или собрать Windows локально).
-
-#### Локальная сборка и публикация Windows-установщика
-Требуются Go, Flutter, Inno Setup 6 (`ISCC.exe`) и доступ по SSH к `media.frieren.lol:10000`:
+### Вариант Б — Обычный пуш доков/кода без нового релиза
 ```powershell
 cd "c:\Frieren VPN project\frieren_app"
-.\scripts\publish_windows.ps1 -Version "X.Y.Z" -BuildNumber B
+git add -A
+git commit -m "docs: update deploy guide"
+git push origin main
+git push github main
+```
+Если после такого пуша нужно перезапустить сборку вручную без нового тега:
+1. В **Gitea** (`git.nokotan.ru/FrierenVPN/frieren-apps` -> Actions -> `Release Build & Publish (Android + Linux)`) нажать **Run workflow** (с нужными `version` и `build_number`, причём `build_number` для Android должен быть `>= 201` или больше предыдущего установленного).
+2. В **GitHub** (`github.com/pechenkavr/frieren-mac-build` -> Actions) запустить **`Build & Publish macOS Universal (.dmg)`** и/или **`Build & Publish Windows Installer (.exe)`**.
+
+### Локальная сборка и публикация Windows-установщика
+Требуются Go, Flutter, Inno Setup 6 (`ISCC.exe`) и доступ по SSH к Media-серверу (`31.77.151.250:10000`):
+```powershell
+cd "c:\Frieren VPN project\frieren_app"
+.\scripts\publish_windows.ps1 -Version "X.Y.Z" -BuildNumber B -HostIp "31.77.151.250" -Port 10000
 ```
 
 ---
@@ -159,78 +164,62 @@ cd "c:\Frieren VPN project\frieren_app"
    git commit -m "update site"
    git push origin main
    ```
-2. Дождаться завершения **`Build & Push Docker Image`** на `git.nokotan.ru/FrierenVPN/frieren-app-site/actions`.
-3. Обновить контейнер на сервере **без `git pull`** (на сервере нет сохранённого пароля к Gitea, а файлы сайта уже запечены в Docker-образ):
-   ```powershell
-   ssh -p 10000 root@media.frieren.lol "cd /opt/frieren-app-site && docker compose pull && docker compose up -d"
+2. На Edge-сервере (`91.229.239.216`) сайт собирается локально из `/opt/frieren-app-site`:
+   ```bash
+   ssh root@91.229.239.216 "cd /opt/frieren-app-site && git pull origin main && docker compose build && docker compose up -d"
    ```
+   *(Подробная схема Edge VPS + `autossh`-туннеля описана в `frieren_app_site/deploy/DEPLOY_RU.md`.)*
 
 ---
 
-## 7. Проверка после деплоя
+## 7. Проверка после деплоя и диагностики
 
 ```powershell
-# Манифест версий для всех платформ
+# Манифест версий для всех платформ (через Cloudflare -> Edge Nginx -> туннель -> Media)
 curl.exe -s https://updates.frieren.lol/updates/versions.json
 
-# Проверка обновления статики сайта
+# Проверка отдачи сайта
 curl.exe -sI https://download.frieren.lol/css/styles.css
 
-# Проверка размеров/заголовков установщиков (пример)
-curl.exe -sI https://updates.frieren.lol/updates/files/android/1.0.36/FrierenVPN-App-1.0.36.apk
-curl.exe -sI https://updates.frieren.lol/updates/files/windows/1.0.36/FrierenVPN-App-Setup-1.0.36-x64.exe
+# Проверка установщиков (пример)
+curl.exe -sI https://updates.frieren.lol/updates/files/android/1.0.38/FrierenVPN-App-1.0.38.apk
+```
+
+На Edge-сервере (`root@91.229.239.216`) проверка туннеля и локальных апстримов:
+```bash
+systemctl status frieren-tunnel --no-pager -n 15
+curl -I http://127.0.0.1:18080/          # контейнер frieren-app-site
+curl -I http://127.0.0.1:18081/updates/versions.json  # media через SSH-туннель
 ```
 
 ---
 
-## 8. Типичные предупреждения в CI (безвредные)
+## 8. Типичные предупреждения в CI и особенности платформ
 
-1. **Gitea Actions (`Setup Go`):** `Warning: Failed to restore: getCacheEntry failed: connect ETIMEDOUT 172.18.0.2:40373` -> job-контейнер не видит кэш-сервер `act_runner`, зависимости скачиваются заново и сборка проходит штатно (можно убрать таймаут через `cache: false` у `setup-go@v5`).
+1. **Gitea Actions (`Setup Go`):** `Warning: Failed to restore: getCacheEntry failed: connect ETIMEDOUT ...` -> job-контейнер не видит кэш-сервер `act_runner`, зависимости скачиваются заново и сборка проходит штатно.
 2. **GitHub Actions (macOS):**
-   - `Please contact the plugin maintainers to request Swift Package Manager adoption` (`window_manager`) — предупреждение Flutter о будущей миграции с CocoaPods на SPM.
-   - `ld: warning: search path '...MetalToolchain.../Metal.xctoolchain/usr/lib/swift/macosx' not found` — особенность облачного образа Xcode на GitHub VM; линковщик пропускает её без ущерба для `.dmg`.
-   - Жёлтый notice в Summary о `Node.js 20 is deprecated` (`actions/cache@v4`, `actions/checkout@v4`, `setup-go@v5`, `upload-artifact@v4`).
-   - Ошибка `The job was not acquired by Runner of type hosted` / `capacity constraints` — временная перегрузка облачных macOS ARM64 раннеров самого GitHub в пиковые часы; решается повторным `Re-run all jobs`.
+   - Используется раннер `macos-15-intel` (более стабильная доступность по сравнению с перегруженными ARM64-раннерами), а ключ кэша Flutter привязан к `${{ runner.arch }}` (`flutter-macos-${{ runner.arch }}-stable-v3`), чтобы избежать `Bad CPU type in executable`.
+   - Приложение подписывается ad-hoc (`codesign --force --deep --sign -`). Если macOS показывает «Приложение повреждено / не удаётся проверить разработчика» из-за browser quarantine после скачивания, в терминале на Mac снимается атрибут: `xattr -cr "/Applications/FrierenVPN App.app"`.
+3. **Android (Samsung One UI и др.):**
+   - `build-android` подписывает APK явно с `--v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true` и проверяет через `zipalign -c -P 16 4` и `apksigner verify`.
+   - Если на Samsung включён «Автоблокировщик» (Auto Blocker) или стоит старая сборка `<= 1.0.35` с другим ключом, пакет не обновится поверх без отключения блокировщика / удаления версии `<= 1.0.35`.
 
 ---
 
-## 9. Полная сводка изменений (от `1.0.1` до `1.0.36`, build `100`)
+## 9. Сводка ключевых изменений по версиям
 
-### Android-слой (`app/android/` + `core/cmd/mobile/`)
-- **Постоянная release-подпись APK (`1.0.36+100`):**
-  - В `build.gradle.kts` добавлен `signingConfigs.release` (читает `ANDROID_KEYSTORE_*` или `key.properties`).
-  - В `.gitea/workflows/release-build.yml` настроен постоянный keystore на `media.frieren.lol` (`/root/.frieren-signing/frieren-release.jks`), чтобы все сборки начиная с `1.0.36` ставились обновлением поверх без удаления. *(Старые билды `<= 1.0.35`, подписанные случайным debug-ключом, нужно удалить один последний раз перед установкой `1.0.36`.)*
-- **Иконки и уведомления (`FrierenVpnService.kt`):**
-  - Заменены стандартные PNG Flutter во всех `mipmap-*` на иконку `app_icon.jpg`, добавлена адаптивная иконка (`mipmap-anydpi-v26` + `drawable-nodpi/ic_launcher_foreground.png`).
-  - Исправлен вылет при отключении: в Go передаётся `pfd?.detachFd()` вместо общего `.fd` (устранён `SIGABRT` от `fdsan`), `ACTION_STOP` / `onRevoke` / `onDestroy` выполняются последовательно в `tunnelExecutor` с `opGeneration`, `EventSink` защищены `runCatching`, добавлен `Mobile.clearCallback()`, а `protectSocket` срабатывает только при активном туннеле (`isTunnelActive`).
-  - Кнопка `⇄ Сервер` в шторке открывает `MainActivity` (`FLAG_ACTIVITY_SINGLE_TOP | FLAG_ACTIVITY_CLEAR_TOP`) вместо слепого переключения в фоне.
-- **Работа по мобильной сети (4G/LTE & 464XLAT):**
-  - Добавлен нативный `HostResolver` (`MainActivity.kt` + `FrierenVpnService.kt` -> `mobile.go` -> `ping.go` & `engine.go`), резолвящий домены через системный `InetAddress.getAllByName` (с приоритетом IPv4 через `clatd`) в обход операторских блокировок UDP/53 и DoH.
-  - TUN MTU в `Builder` снижен с `1500` до `1280` для исключения фрагментации UDP/QUIC поверх LTE/464XLAT.
-  - В `android_backend.dart` для Android выставлены `concurrency: 6`, `timeout_ms: 8500` и синхронизированы `start()` / `stop()` / `restart()`.
+### `1.0.38` (build `201+`) — коммиты `000246d`, `b0c5d55`
+- **Динамическая версия сборки:** `FrierenAppMeta` переведён на `String.fromEnvironment('FRIEREN_APP_VERSION')` и `int.fromEnvironment('FRIEREN_APP_BUILD')`, передаваемые всеми CI-воркфлоу и скриптами.
+- **macOS (`build-macos.yml`):** переключение на `macos-15-intel`, ключ кэша Flutter с `${{ runner.arch }}` + проверка бинарника `dart`, генерация `AppIcon.icns` через `sips`, `com.apple.security.app-sandbox = false`, копирование бандла через `ditto` и `codesign --force --deep --sign -`.
+- **UX и Android Quick Settings:** сохранение последнего активного сервера при обновлении подписки (не сбрасывает на первый узел); плитка быстрых настроек Android подключает последний включённый сервер.
 
-### Go Core (`core/`)
-- **Надёжный пинг и протоколы (`ping.go`, `builder.go`, `parser.go`):**
-  - Параллельный `preResolveHosts` (нативный коллбэк Android -> системный DNS -> `8.8.8.8:53`/`77.88.8.8:53`/`1.1.1.1:53` -> прямой HTTPS DoH на `8.8.8.8:443`/`1.1.1.1:443`).
-  - Подстановка пред-резолвленных IP в пинг-конфигах для **всех протоколов** (Hysteria2, VLESS, Trojan, VMess, Shadowsocks) с сохранением `serverName`/`Host`, плюс включение `finalmask.quicParams.disablePathMTUDiscovery = true` для Hysteria2 QUIC на LTE и последовательная изолированная перепроверка упавших Hysteria2-узлов.
-  - Расширен парсер `parser.go`: `hysteria://` наравне с `hy2://`, port-hopping (`host:20000-30000` / `?mport=...` -> `udphop`), `wireguard://` / `wg://`, `allowInsecure=true/yes`, транспорты `h2`/`http`, `tcp` с `headerType=http`, `quic`, очистка устаревших `kcpSettings.header`/`seed` под Xray v26, улучшенный `ss://` (включая SS-2022), `decodeRemark` с сохранением `+`.
-- **Чистое переключение серверов без таймаутов (`engine.go`, `tun_windows.go`, `t2s_safe.go`):**
-  - Защита владения `tunFD` (`tunFDAdopted`), пауза `220ms` при горячем перезапуске, `ipconfig /flushdns` при настройке и очистке TUN на Windows.
-- **Скрытие консольных окон на Windows (`core/ipc/` и скрипты сборки):**
-  - Добавлены `cmd_windows.go` (`HideWindow: true`, `CREATE_NO_WINDOW`) и `cmd_other.go` для дочернего `frieren-service.exe -ping`.
-  - В `publish_windows.ps1`, `build_core.ps1` и `build-windows.yml` добавлен `-ldflags="-s -w -H=windowsgui"`.
+### `1.0.37` — коммит `2cc2347`
+- **Потоковый пинг:** результаты пинга появляются в списке серверов сразу по мере проверки каждого узла, без ожидания окончания всей пачки; исправлено «вечное» отображение процесса пинга на Android.
+- **Android & Go mobile:** явная подпись `v1 + v2 + v3` + проверка `apksigner`, добавлена цель `android/amd64` в `gomobile bind` для совместимости на x86_64-устройствах/эмуляторах.
+- **Сайт (`frieren_app_site`):** если для какой-то ОС нет артефакта в свежем релизе, `app.js` берёт последнюю валидную сборку для этой платформы (`size > 0`).
 
-### Flutter UI и оптимизация батареи (`app/lib/`)
-- **Экономия заряда (телефоны и ноутбуки):**
-  - `loglevel` Xray снижен с `"info"` до `"warning"` в `builder.go`.
-  - Вечные 60/120 FPS анимации (`CosmicManaStage`, `LiveRoutePipeline`, `ManaShieldReactor`, `FrierenMascotHero`, `_LevitatingThroneHero`) остановлены в стационарных состояниях `idle`/`connected` и работают только при активных переходах; секундомер в `HomeScreen` вынесен в `ValueListenableBuilder<Duration>`.
-  - `statsLoop` в `engine.go` переведён на `2s` / `4s`, `STATS_THROTTLE_MS` в Android-уведомлении поднят до `3000ms` с пропуском фоновых обновлений при выключенном экране.
-- **GeoIP / GeoSite и вёрстка (`routing_screen.dart`, `updater.go`, `android_backend.dart`, `providers.dart`):**
-  - Карточка статуса GeoIP / GeoSite в `RoutingScreen` адаптирована через `LayoutBuilder` для узких экранов (`< 520px`).
-  - Отключена лишняя перекачка гео-баз при добавлении сторонней подписки или обновлении уже добавленной подписки, если валидные `geoip.dat` и `geosite.dat` уже лежат на диске.
-- **FakeDNS и переключения (`app_database.dart`, `providers.dart`, `home_screen.dart`):**
-  - Миграция БД `v2 -> v3` и отключение `fake_dns_enabled = 0` по умолчанию (без мёртвых `198.18.x.x` в кэше при смене сервера).
-  - Смена сервера «на лету» идёт через `_backend.restart()` с защитой `_busy`.
-
-### Веб-сайт (`frieren_app_site/`)
-- Адаптив мобильной вёрстки (`0` элементов шире `360px`/`390px`), пер-платформенный выбор последнего релиза в `app.js`, cache-busting загрузок.
+### `1.0.36` (build `100`) — коммиты `5c0627a`, `d948127`
+- **Постоянный Android keystore** на `31.77.151.250:/root/.frieren-signing/frieren-release.jks`, фикс `fdsan`/`SIGABRT` при отключении (`detachFd()`), кнопка `⇄ Сервер` в шторке.
+- **4G/LTE & 464XLAT:** нативный `HostResolver`, `TUN MTU = 1280`, `disablePathMTUDiscovery = true` для Hysteria2 QUIC, пред-резолв IP для всех протоколов, port-hopping (`udphop`), `wireguard://`.
+- **Экономия батареи и тихий Windows-пинг:** `loglevel = "warning"`, остановка фоновых анимаций в стационарных состояниях, `STATS_THROTTLE_MS = 3000`, `HideWindow: true` / `-H=windowsgui`.
+- **GeoIP/GeoSite и FakeDNS:** запрет повторной перекачки гео-баз при обновлении подписок, отключение `fake_dns_enabled` по умолчанию (`v2 -> v3`).
