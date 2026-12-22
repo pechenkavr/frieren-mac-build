@@ -93,10 +93,11 @@ def main() -> None:
                 merged_artifacts[k] = v
     merged_artifacts.update(artifacts)
 
+    prev_build = prev_rel.get("build", 0) if isinstance(prev_rel, dict) else 0
     releases = [r for r in existing.get("releases", []) if r.get("version") != ver]
     releases.insert(0, {
         "version": ver,
-        "build": args.build,
+        "build": max(int(prev_build or 0), int(args.build or 0)),
         "released_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "critical": bool(args.critical),
         "changelog": {

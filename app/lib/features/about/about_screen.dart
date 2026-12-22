@@ -219,6 +219,7 @@ class AboutScreen extends ConsumerWidget {
                             label: sStr.websiteLabel,
                             value: FrierenAppMeta.websiteUrl,
                             tokens: tokens,
+                            leadingValueIcon: Icons.download_rounded,
                             isLink: true,
                             onTap: () =>
                                 openExternal(FrierenAppMeta.websiteUrl),
@@ -232,33 +233,6 @@ class AboutScreen extends ConsumerWidget {
                             isLink: true,
                             onTap: () =>
                                 openExternal(FrierenAppMeta.mainSiteUrl),
-                          ),
-                          _RowDivider(tokens.cardBorder),
-                          _InfoSpecRow(
-                            label: sStr.thirdPartyLicenses,
-                            value: sStr.showWord,
-                            tokens: tokens,
-                            isLink: true,
-                            onTap: () {
-                              showLicensePage(
-                                context: context,
-                                applicationName: 'FrierenVPN App',
-                                applicationVersion:
-                                    FrierenAppMeta.appVersionDisplay,
-                                applicationIcon: Padding(
-                                  padding: const EdgeInsets.only(bottom: 8),
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(14),
-                                    child: Image.asset(
-                                      'assets/icons/app_icon.jpg',
-                                      width: 52,
-                                      height: 52,
-                                      fit: BoxFit.cover,
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
                           ),
                         ],
                       ),

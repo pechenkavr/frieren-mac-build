@@ -251,12 +251,17 @@ func ParseNodeList(raw string) []types.ParsedNode {
 	}
 
 	var nodes []types.ParsedNode
+	seen := make(map[string]struct{})
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
 			continue
 		}
+		if _, dup := seen[line]; dup {
+			continue
+		}
 		if node, err := ParseNodeURI(line); err == nil {
+			seen[line] = struct{}{}
 			nodes = append(nodes, node)
 		}
 	}

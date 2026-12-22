@@ -8,11 +8,11 @@ import 'package:http/http.dart' as http;
 abstract final class FrierenAppMeta {
   static const String appVersion = String.fromEnvironment(
     'FRIEREN_APP_VERSION',
-    defaultValue: '1.0.40',
+    defaultValue: '1.0.41',
   );
   static const int appBuild = int.fromEnvironment(
     'FRIEREN_APP_BUILD',
-    defaultValue: 202,
+    defaultValue: 250,
   );
   static const String appVersionDisplay = '$appVersion ($appBuild)';
 
@@ -211,12 +211,8 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
       );
 
       if (!mounted) return;
-      final hasNewerBuild = parsedRelease != null &&
-          parsedRelease.version == FrierenAppMeta.appVersion &&
-          parsedRelease.build > FrierenAppMeta.appBuild;
       if (parsedRelease != null &&
-          (isVersionNewer(parsedRelease.version, FrierenAppMeta.appVersion) ||
-              hasNewerBuild)) {
+          isVersionNewer(parsedRelease.version, FrierenAppMeta.appVersion)) {
         state = state.copyWith(
           status: AppUpdateStatus.available,
           latestRelease: parsedRelease,

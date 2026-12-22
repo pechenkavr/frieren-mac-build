@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.40 or 1.0.40-beta)"
+        description: "Release version (e.g. 1.0.41 or 1.0.41-beta)"
         required: true
-        default: "1.0.40"
+        default: "1.0.41"
       build_number:
         description: "Numeric build number"
         required: true
-        default: "202"
+        default: "250"
 
 concurrency:
   group: build-macos-${{ github.ref }}
@@ -31,6 +31,16 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.26"
+          cache: true
+          cache-dependency-path: core/go.sum
+
+      - name: Cache Go build cache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/go-build
+          key: go-build-macos-${{ hashFiles('core/go.sum') }}
+          restore-keys: |
+            go-build-macos-
 
       - name: Build Universal Core Binary (arm64 + amd64)
         working-directory: core
@@ -78,7 +88,10 @@ jobs:
           REL_VER="${REL_VER#v}"
           BUILD_NUM="${{ github.event.inputs.build_number }}"
           if [ -z "$BUILD_NUM" ]; then
-            BUILD_NUM="$((200 + ${{ github.run_number }}))"
+            BUILD_NUM="$(grep -m1 '^version:' pubspec.yaml | sed -n 's/.*+\([0-9]*\).*/\1/p')"
+          fi
+          if [ -z "$BUILD_NUM" ]; then
+            BUILD_NUM="250"
           fi
           flutter pub get
           if [ ! -d macos ]; then flutter create --org vpn.frieren --platforms=macos .; fi
@@ -198,7 +211,10 @@ jobs:
           REL_VER="${REL_VER#v}"
           BUILD_NUM="${{ github.event.inputs.build_number }}"
           if [ -z "$BUILD_NUM" ]; then
-            BUILD_NUM="$((200 + ${{ github.run_number }}))"
+            BUILD_NUM="$(grep -m1 '^version:' app/pubspec.yaml | sed -n 's/.*+\([0-9]*\).*/\1/p')"
+          fi
+          if [ -z "$BUILD_NUM" ]; then
+            BUILD_NUM="250"
           fi
           DMG_FILE="$(find . -maxdepth 1 -name 'FrierenVPN-App-*.dmg' | head -n1)"
 

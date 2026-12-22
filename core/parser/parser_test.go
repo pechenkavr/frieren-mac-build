@@ -249,4 +249,11 @@ AllowedIPs = 0.0.0.0/0, ::/0
 	if len(resArr) != 3 || int(resArr[0].(float64)) != 1 || int(resArr[2].(float64)) != 3 {
 		t.Fatalf("unexpected reserved bytes: %+v", resArr)
 	}
+
+	// 8. Exact duplicate lines in subscription list are deduplicated
+	dupURI := "vless://11111111-1111-1111-1111-111111111111@cdn.example.com:443?security=tls#DE%20White"
+	rDup := ParseInput(dupURI+"\n"+dupURI+"\n", "hw1")
+	if rDup.Type != "nodes" || len(rDup.Nodes) != 1 {
+		t.Fatalf("expected 1 deduplicated node, got %+v", rDup)
+	}
 }

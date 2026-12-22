@@ -207,7 +207,9 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
         MenuItem(key: 'show', label: 'Открыть FrierenVPN App'),
         MenuItem(key: 'exit', label: 'Выход'),
       ]));
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('trayManager update error: $e');
+    }
   }
 
   void _listenDeepLinks() {
@@ -233,8 +235,14 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
 
   @override
   void onTrayIconRightMouseDown() async {
-    await _rebuildTrayMenu();
-    await trayManager.popUpContextMenu();
+    try {
+      if (_lastTraySig.isEmpty) {
+        await _rebuildTrayMenu();
+      }
+      await trayManager.popUpContextMenu(bringAppToFront: true);
+    } catch (e) {
+      debugPrint('trayManager popUpContextMenu error: $e');
+    }
   }
 
   @override

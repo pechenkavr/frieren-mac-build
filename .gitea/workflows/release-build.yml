@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.40 or 1.0.40-beta)"
+        description: "Release version (e.g. 1.0.41 or 1.0.41-beta)"
         required: true
-        default: "1.0.40"
+        default: "1.0.41"
       build_number:
         description: "Numeric build number"
         required: true
-        default: "202"
+        default: "250"
 
 jobs:
   build-android:
@@ -42,41 +42,62 @@ jobs:
         with:
           go-version: "1.26"
 
-      - name: Setup Android SDK & NDK
+      - name: Configure persistent CI caches
         run: |
-          SDK_ROOT="${HOME}/.android/sdk"
+          if [ -d /var/cache/frieren-ci ] && [ -w /var/cache/frieren-ci ]; then
+            CI_CACHE="/var/cache/frieren-ci"
+          elif mkdir -p /var/cache/frieren-ci 2>/dev/null; then
+            CI_CACHE="/var/cache/frieren-ci"
+          else
+            CI_CACHE="${HOME}/.frieren-ci-cache"
+            mkdir -p "$CI_CACHE"
+          fi
+          mkdir -p "$CI_CACHE/android-sdk" "$CI_CACHE/gopath" "$CI_CACHE/gocache" "$CI_CACHE/gradle" "$CI_CACHE/pub-cache"
+          echo "CI_CACHE=$CI_CACHE" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$CI_CACHE/android-sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$CI_CACHE/android-sdk" >> "$GITHUB_ENV"
+          echo "GOPATH=$CI_CACHE/gopath" >> "$GITHUB_ENV"
+          echo "GOMODCACHE=$CI_CACHE/gopath/pkg/mod" >> "$GITHUB_ENV"
+          echo "GOCACHE=$CI_CACHE/gocache" >> "$GITHUB_ENV"
+          echo "GRADLE_USER_HOME=$CI_CACHE/gradle" >> "$GITHUB_ENV"
+          echo "PUB_CACHE=$CI_CACHE/pub-cache" >> "$GITHUB_ENV"
+          echo "$CI_CACHE/gopath/bin" >> "$GITHUB_PATH"
+          echo "$CI_CACHE/android-sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$CI_CACHE/android-sdk/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Setup Android SDK & NDK (cached)
+        run: |
+          SDK_ROOT="${ANDROID_HOME}"
           mkdir -p "$SDK_ROOT/cmdline-tools"
           if [ ! -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
-            if [ -x "$SDK_ROOT/cmdline-tools/16.0/bin/sdkmanager" ]; then
-              ln -sfn "$SDK_ROOT/cmdline-tools/16.0" "$SDK_ROOT/cmdline-tools/latest"
-            else
-              curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-12266719_latest.zip" -o /tmp/cmdline-tools.zip
-              rm -rf /tmp/cmdline-unpack
-              unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-unpack
-              rm -rf "$SDK_ROOT/cmdline-tools/latest"
-              mv /tmp/cmdline-unpack/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
-              rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-unpack
-            fi
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-12266719_latest.zip" -o /tmp/cmdline-tools.zip
+            rm -rf /tmp/cmdline-unpack
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-unpack
+            rm -rf "$SDK_ROOT/cmdline-tools/latest"
+            mv /tmp/cmdline-unpack/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-unpack
           fi
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
-          export ANDROID_HOME="$SDK_ROOT"
-          export ANDROID_SDK_ROOT="$SDK_ROOT"
           export PATH="$SDK_ROOT/cmdline-tools/latest/bin:$SDK_ROOT/platform-tools:$PATH"
           set +o pipefail
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "platforms;android-35" "build-tools;35.0.0" "ndk;26.3.11579264"
+          if [ ! -d "$SDK_ROOT/platforms/android-36" ] || [ ! -d "$SDK_ROOT/build-tools/36.0.0" ] || [ ! -d "$SDK_ROOT/ndk/26.3.11579264" ]; then
+            yes | sdkmanager --licenses >/dev/null || true
+            sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;26.3.11579264"
+          else
+            echo "Android SDK 36 & NDK 26.3 already cached — skipping download."
+          fi
 
-      - name: Install gomobile
+      - name: Install gomobile (cached)
         run: |
-          GOPATH_BIN="$(go env GOPATH)/bin"
-          echo "$GOPATH_BIN" >> "$GITHUB_PATH"
-          export PATH="$PATH:$GOPATH_BIN"
-          go install golang.org/x/mobile/cmd/gomobile@latest
-          go install golang.org/x/mobile/cmd/gobind@latest
-          gomobile init
+          export PATH="$PATH:$GOPATH/bin"
+          if [ ! -x "$GOPATH/bin/gomobile" ] || [ ! -x "$GOPATH/bin/gobind" ]; then
+            go install golang.org/x/mobile/cmd/gomobile@latest
+            go install golang.org/x/mobile/cmd/gobind@latest
+          fi
+          if [ ! -d "$GOPATH/pkg/gomobile" ]; then
+            gomobile init
+          else
+            echo "gomobile toolchain already cached — skipping init."
+          fi
 
       - name: Build libfrierencore.aar
         working-directory: core
@@ -86,7 +107,7 @@ jobs:
         run: |
           go mod tidy
           mkdir -p ../app/android/app/libs
-          gomobile bind -v -androidapi 24 -target=android/arm64,android/arm,android/amd64 -o ../app/android/app/libs/libfrierencore.aar ./cmd/mobile
+          gomobile bind -androidapi 24 -target=android/arm64,android/arm,android/amd64 -o ../app/android/app/libs/libfrierencore.aar ./cmd/mobile
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -155,7 +176,10 @@ jobs:
           REL_VER="${REL_VER#v}"
           BUILD_NUM="${{ github.event.inputs.build_number }}"
           if [ -z "$BUILD_NUM" ]; then
-            BUILD_NUM="$((200 + ${{ github.run_number }}))"
+            BUILD_NUM="$(grep -m1 '^version:' pubspec.yaml | sed -n 's/.*+\([0-9]*\).*/\1/p')"
+          fi
+          if [ -z "$BUILD_NUM" ]; then
+            BUILD_NUM="250"
           fi
           echo "EFFECTIVE_BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
           flutter pub get
@@ -245,6 +269,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libayatana-appindicator3-dev
 
+      - name: Configure persistent CI caches (Linux)
+        run: |
+          if [ -d /var/cache/frieren-ci ] && [ -w /var/cache/frieren-ci ]; then
+            CI_CACHE="/var/cache/frieren-ci"
+          elif mkdir -p /var/cache/frieren-ci 2>/dev/null; then
+            CI_CACHE="/var/cache/frieren-ci"
+          else
+            CI_CACHE="${HOME}/.frieren-ci-cache"
+            mkdir -p "$CI_CACHE"
+          fi
+          mkdir -p "$CI_CACHE/gopath" "$CI_CACHE/gocache" "$CI_CACHE/pub-cache"
+          echo "GOPATH=$CI_CACHE/gopath" >> "$GITHUB_ENV"
+          echo "GOMODCACHE=$CI_CACHE/gopath/pkg/mod" >> "$GITHUB_ENV"
+          echo "GOCACHE=$CI_CACHE/gocache" >> "$GITHUB_ENV"
+          echo "PUB_CACHE=$CI_CACHE/pub-cache" >> "$GITHUB_ENV"
+
       - name: Build Linux Core Service
         working-directory: core
         run: |
@@ -264,7 +304,10 @@ jobs:
           REL_VER="${REL_VER#v}"
           BUILD_NUM="${{ github.event.inputs.build_number }}"
           if [ -z "$BUILD_NUM" ]; then
-            BUILD_NUM="$((200 + ${{ github.run_number }}))"
+            BUILD_NUM="$(grep -m1 '^version:' pubspec.yaml | sed -n 's/.*+\([0-9]*\).*/\1/p')"
+          fi
+          if [ -z "$BUILD_NUM" ]; then
+            BUILD_NUM="250"
           fi
           echo "EFFECTIVE_BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
           flutter pub get

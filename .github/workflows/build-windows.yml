@@ -7,13 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 1.0.40 or 1.0.40-beta)"
+        description: "Release version (e.g. 1.0.41 or 1.0.41-beta)"
         required: true
-        default: "1.0.40"
+        default: "1.0.41"
       build_number:
         description: "Numeric build number"
         required: true
-        default: "202"
+        default: "250"
 
 jobs:
   build-windows:
@@ -27,6 +27,16 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.26"
+          cache: true
+          cache-dependency-path: core/go.sum
+
+      - name: Cache Go build cache
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\go-build
+          key: go-build-windows-${{ hashFiles('core/go.sum') }}
+          restore-keys: |
+            go-build-windows-
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -63,7 +73,10 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($rawVer)) { $rawVer = "${{ github.ref_name }}" }
           $relVer = $rawVer.TrimStart('v')
           $buildNum = "${{ github.event.inputs.build_number }}"
-          if ([string]::IsNullOrWhiteSpace($buildNum)) { $buildNum = [string](200 + [int]"${{ github.run_number }}") }
+          if ([string]::IsNullOrWhiteSpace($buildNum)) {
+            $pubLine = (Get-Content pubspec.yaml | Where-Object { $_ -match '^version:' } | Select-Object -First 1)
+            if ($pubLine -match '\+(\d+)') { $buildNum = $matches[1] } else { $buildNum = "250" }
+          }
 
           flutter pub get
           flutter build windows --release --build-name="$relVer" --build-number="$buildNum" --dart-define="FRIEREN_APP_VERSION=$relVer" --dart-define="FRIEREN_APP_BUILD=$buildNum"
@@ -126,7 +139,10 @@ jobs:
           REL_VER="${REL_VER#v}"
           BUILD_NUM="${{ github.event.inputs.build_number }}"
           if [ -z "$BUILD_NUM" ]; then
-            BUILD_NUM="$((200 + ${{ github.run_number }}))"
+            BUILD_NUM="$(grep -m1 '^version:' app/pubspec.yaml | sed -n 's/.*+\([0-9]*\).*/\1/p')"
+          fi
+          if [ -z "$BUILD_NUM" ]; then
+            BUILD_NUM="250"
           fi
           EXE_FILE="$(find dist/windows -maxdepth 1 -name 'FrierenVPN-App-Setup-*-x64.exe' | head -n1)"
           if [ -z "$EXE_FILE" ]; then

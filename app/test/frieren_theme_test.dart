@@ -472,8 +472,7 @@ void main() {
     expect(find.text('frieren-hwid-test-01'), findsOneWidget);
     expect(find.text('https://download.frieren.lol'), findsOneWidget);
     expect(find.text('https://site.frieren.lol'), findsOneWidget);
-    expect(find.text('Third-Party Licenses'), findsOneWidget);
-    expect(find.text('Показать'), findsOneWidget);
+    expect(find.text('Third-Party Licenses'), findsNothing);
 
     await tester.drag(find.byType(ListView), const Offset(0, -500));
     await tester.pump(const Duration(milliseconds: 350));

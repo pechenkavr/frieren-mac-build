@@ -1,4 +1,4 @@
-# FrierenVPN — Полная инструкция по пушу, сборке, деплою и релизу (актуально для `1.0.40+202`)
+# FrierenVPN — Полная инструкция по пушу, сборке, деплою и релизу (актуально для `1.0.41+250`)
 
 Документ описывает актуальную архитектуру серверов (Edge Web VPS + Media/Data VPS через SSH-туннель), порядок обновления версий, правила `git push` без конфликта тегов, CI/CD-пайплайны на Gitea и GitHub, подпись Android APK, сборку macOS/Windows/Linux, выкладку сайта и сводку изменений вплоть до `1.0.38`.
 
@@ -50,7 +50,7 @@
 
 Перед выпуском нового патча обновите:
 
-1. `frieren_app/app/pubspec.yaml` -> `version: X.Y.Z+B` (сейчас `1.0.40+202`)
+1. `frieren_app/app/pubspec.yaml` -> `version: X.Y.Z+B` (сейчас `1.0.41+250`)
 2. `frieren_app/app/lib/features/about/app_update_service.dart` -> fallback `defaultValue: 'X.Y.Z'` и `defaultValue: B` в `FrierenAppMeta`
 3. `frieren_app/.gitea/workflows/release-build.yml` -> `inputs.version.default` и `inputs.build_number.default` *(при сборке тегом `build_number` берётся как `200 + github.run_number`)*
 4. `frieren_app/.github/workflows/build-macos.yml` -> `inputs.version.default` и `inputs.build_number.default`
