@@ -13,10 +13,15 @@ import org.json.JSONObject
 class FrierenTileService : TileService() {
     override fun onStartListening() {
         super.onStartListening()
-        val state = runCatching {
+        val goState = runCatching {
             JSONObject(Mobile.getStatus()).optString("state", "disconnected")
         }.getOrDefault("disconnected")
+        val active = goState == "connected" || goState == "connecting" || FrierenVpnService.isActiveOrConnecting()
+        val effectiveState = if (goState == "connecting") "connecting" else if (active) "connected" else "disconnected"
+        updateTileUi(effectiveState)
+    }
 
+    private fun updateTileUi(state: String) {
         val prefs = getSharedPreferences(FrierenVpnService.PREFS_NAME, Context.MODE_PRIVATE)
         val lastServer = prefs.getString(FrierenVpnService.KEY_LAST_SERVER, "") ?: ""
         val isEn = prefs.getString(FrierenVpnService.KEY_LAST_LOCALE, "ru") == "en"
@@ -43,10 +48,16 @@ class FrierenTileService : TileService() {
             JSONObject(Mobile.getStatus()).optString("state", "disconnected")
         }.getOrDefault("disconnected")
 
-        if (status == "connected" || status == "connecting") {
-            startService(Intent(this, FrierenVpnService::class.java).apply {
-                action = FrierenVpnService.ACTION_STOP
-            })
+        if (status == "connected" || status == "connecting" || FrierenVpnService.isActiveOrConnecting()) {
+            // Reflect stop immediately in the Quick Settings tile and bypass
+            // Android 12+ background startService restrictions by stopping in-process.
+            updateTileUi("disconnected")
+            FrierenVpnService.requestStopFromOutside(applicationContext)
+            return
+        }
+
+        if (status == "disconnecting") {
+            updateTileUi("disconnected")
             return
         }
 
@@ -69,15 +80,7 @@ class FrierenTileService : TileService() {
             }.getOrDefault(false)
 
             if (started) {
-                val lastServer = prefs.getString(FrierenVpnService.KEY_LAST_SERVER, "") ?: ""
-                val isEn = prefs.getString(FrierenVpnService.KEY_LAST_LOCALE, "ru") == "en"
-                qsTile?.apply {
-                    this.state = Tile.STATE_ACTIVE
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        subtitle = if (lastServer.isNotEmpty()) lastServer else (if (isEn) "Connecting..." else "Подключение...")
-                    }
-                    updateTile()
-                }
+                updateTileUi("connecting")
                 return
             }
         }

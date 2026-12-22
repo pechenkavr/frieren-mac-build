@@ -274,7 +274,16 @@ class VpnController {
     _progressSub = _backend.watchDownloadProgress().listen(_onDownloadProgress);
     if (Platform.isAndroid) {
       _stateSub = _backend.watchState().listen(_onBackendState);
+      unawaited(syncStatusFromBackend());
     }
+  }
+
+  /// Re-syncs the active node ID from the live native VPN service (useful on cold start and resume).
+  Future<void> syncStatusFromBackend() async {
+    try {
+      final status = await _backend.getStatus();
+      _onBackendState(status);
+    } catch (_) {}
   }
 
   AppDatabase get _db => _ref.read(databaseProvider);
@@ -667,7 +676,21 @@ class VpnController {
         },
       );
 
-      final subId = await _db.saveSubscriptionResult(res, existingSubId: existingSubId);
+      final liveStatus = await _backend.getStatus().catchError(
+            (_) => const VpnStatusDto(state: VpnConnectionState.disconnected),
+          );
+      final liveNodeHint = (liveStatus.state == VpnConnectionState.connected ||
+              liveStatus.state == VpnConnectionState.connecting)
+          ? liveStatus.nodeId
+          : null;
+      final subId = await _db.saveSubscriptionResult(
+        res,
+        existingSubId: existingSubId,
+        activeNodeIdHint: liveNodeHint,
+      );
+      // Reload settingsProvider so its activeNodeId matches the newly inserted server_nodes IDs
+      // before allNodesProvider rebuilds (otherwise UI misses the match and jumps to the 1st server).
+      await _ref.read(settingsProvider.notifier).load();
       _invalidateLists();
 
       final meta = res['meta'] as Map<String, dynamic>? ?? {};

@@ -9,6 +9,7 @@ import '../../app/l10n/app_strings.dart';
 import '../../app/providers.dart';
 import '../../app/theme/frieren_theme.dart';
 import '../../app/widgets/motion_primitives.dart';
+import '../about/app_update_service.dart';
 
 class PromoItem {
   final String id;
@@ -146,19 +147,10 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
   final bool compact;
   const NoSubscriptionPromoCard({super.key, this.compact = false});
 
-  static const String telegramBotUrl = 'https://t.me/FrierenVPN_bot';
-  static const String websiteUrl = 'https://download.frieren.lol';
+  static const String telegramBotUrl = FrierenAppMeta.telegramBotUrl;
+  static const String websiteUrl = FrierenAppMeta.mainSiteUrl;
 
   void _openWebsite(WidgetRef ref, AppStrings sStr) {
-    if (websiteUrl.isEmpty) {
-      ref.read(processBannerProvider.notifier).complete(
-            sStr.isEn
-                ? 'Website coming soon — please use @FrierenVPN_bot for now'
-                : 'Сайт скоро откроется — пока оформить подписку можно в @FrierenVPN_bot',
-            autoHide: const Duration(seconds: 4),
-          );
-      return;
-    }
     launchUrl(Uri.parse(websiteUrl), mode: LaunchMode.externalApplication);
   }
 
@@ -218,9 +210,7 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
             ),
             const SizedBox(width: 6),
             IconButton.outlined(
-              tooltip: websiteUrl.isNotEmpty
-                  ? websiteUrl
-                  : (sStr.isEn ? 'Website (soon)' : 'Сайт (скоро)'),
+              tooltip: websiteUrl,
               style: IconButton.styleFrom(
                 padding: const EdgeInsets.all(7),
                 minimumSize: const Size(34, 34),
@@ -359,9 +349,7 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
                   onPressed: () => _openWebsite(ref, sStr),
                   icon: Icon(Icons.public_rounded, size: 15, color: tokens.mutedText),
                   label: Text(
-                    websiteUrl.isNotEmpty
-                        ? (sStr.isEn ? 'Website' : 'Сайт')
-                        : (sStr.isEn ? 'Website (soon)' : 'Сайт (скоро)'),
+                    sStr.isEn ? 'Website' : 'Сайт',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 12, color: tokens.mutedText),

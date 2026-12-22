@@ -284,7 +284,11 @@ class AppDatabase {
     return ServerNodeModel.fromRow(rows.first);
   }
 
-  Future<int> saveSubscriptionResult(Map<String, dynamic> subRes, {int? existingSubId}) async {
+  Future<int> saveSubscriptionResult(
+    Map<String, dynamic> subRes, {
+    int? existingSubId,
+    int? activeNodeIdHint,
+  }) async {
     final d = await db;
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final meta = subRes['meta'] as Map<String, dynamic>? ?? {};
@@ -324,7 +328,6 @@ class AppDatabase {
     return d.transaction((txn) async {
       int subId;
       Map<String, Object?>? prevActiveNode;
-      int? prevActiveSubId;
       final pingByUri = <String, Map<String, Object?>>{};
       final pingByKey = <String, Map<String, Object?>>{};
 
@@ -339,9 +342,6 @@ class AppDatabase {
         final prevActiveNodeId = settingsRows.isNotEmpty
             ? settingsRows.first['active_node_id'] as int?
             : null;
-        prevActiveSubId = settingsRows.isNotEmpty
-            ? settingsRows.first['active_subscription_id'] as int?
-            : null;
 
         final oldNodes = await txn.query(
           'server_nodes',
@@ -349,7 +349,10 @@ class AppDatabase {
           whereArgs: [subId],
         );
         for (final row in oldNodes) {
-          if (prevActiveNodeId != null && row['id'] == prevActiveNodeId) {
+          final rid = row['id'] as int?;
+          if (activeNodeIdHint != null && activeNodeIdHint > 0 && rid == activeNodeIdHint) {
+            prevActiveNode = row;
+          } else if (prevActiveNode == null && prevActiveNodeId != null && rid == prevActiveNodeId) {
             prevActiveNode = row;
           }
           final pingMs = row['last_ping_ms'] as int?;
@@ -460,7 +463,7 @@ class AppDatabase {
             'app_settings',
             {
               'active_node_id': matchedNewId,
-              'active_subscription_id': prevActiveSubId ?? subId,
+              'active_subscription_id': subId,
             },
             where: 'id = 1',
           );

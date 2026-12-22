@@ -11,11 +11,12 @@ import (
 
 	"frieren.vpn/core/crypto"
 	"frieren.vpn/core/types"
+	"gopkg.in/yaml.v2"
 )
 
 // ParseInput inspects raw text, deep-links, URIs, or JSON and classifies them for the client.
 func ParseInput(raw string, localHWID string) types.ParseResult {
-	input := strings.TrimSpace(raw)
+	input := strings.TrimSpace(strings.TrimPrefix(raw, "\uFEFF"))
 	if input == "" {
 		return types.ParseResult{
 			Type:         "error",
@@ -45,8 +46,31 @@ func ParseInput(raw string, localHWID string) types.ParseResult {
 		lower = strings.ToLower(input)
 	}
 
-	// 2. Deep-links: routing/add or routing/onadd
-	for _, scheme := range []string{"frierenvpn://", "happ://"} {
+	// 2. Deep-links: routing/add, routing/onadd, per-app, add, import, sub, ssconf, clash, sing-box
+	if strings.HasPrefix(lower, "sub://") {
+		b64 := strings.TrimSpace(input[len("sub://"):])
+		if fragIdx := strings.Index(b64, "#"); fragIdx != -1 {
+			b64 = b64[:fragIdx]
+		}
+		if decoded, err := decodeBase64Flexible(b64); err == nil {
+			if target := strings.TrimSpace(string(decoded)); target != "" {
+				return ParseInput(target, localHWID)
+			}
+		}
+	}
+	if strings.HasPrefix(lower, "ssconf://") {
+		rest := input[len("ssconf://"):]
+		return ParseInput("https://"+rest, localHWID)
+	}
+	if strings.HasPrefix(lower, "clash://") || strings.HasPrefix(lower, "sing-box://") || strings.HasPrefix(lower, "singbox://") {
+		if u, err := url.Parse(input); err == nil {
+			if target := strings.TrimSpace(u.Query().Get("url")); target != "" {
+				return ParseInput(target, localHWID)
+			}
+		}
+	}
+
+	for _, scheme := range []string{"frierenvpn://", "happ://", "incy://", "v2raytun://", "v2rayng://", "streisand://", "karing://"} {
 		if strings.HasPrefix(lower, scheme+"routing/onadd/") {
 			b64 := input[len(scheme+"routing/onadd/"):]
 			return parseRoutingDeeplink(b64, true)
@@ -59,13 +83,22 @@ func ParseInput(raw string, localHWID string) types.ParseResult {
 			rest := input[len(scheme+"per-app/"):]
 			return parsePerAppDeeplink(rest)
 		}
-		if strings.HasPrefix(lower, scheme+"add/") {
-			input = strings.TrimSpace(input[len(scheme+"add/"):])
-			if unesc, err := url.QueryUnescape(input); err == nil && (strings.HasPrefix(strings.ToLower(unesc), "http") || strings.Contains(unesc, "://")) {
-				input = unesc
+		for _, action := range []string{"add/", "import/"} {
+			if strings.HasPrefix(lower, scheme+action) {
+				input = strings.TrimSpace(input[len(scheme+action):])
+				if unesc, err := url.QueryUnescape(input); err == nil && (strings.HasPrefix(strings.ToLower(unesc), "http") || strings.Contains(unesc, "://")) {
+					input = unesc
+				}
+				lower = strings.ToLower(input)
+				break
 			}
-			lower = strings.ToLower(input)
-			break
+		}
+		if strings.HasPrefix(lower, scheme+"install-config") {
+			if u, err := url.Parse(input); err == nil {
+				if target := strings.TrimSpace(u.Query().Get("url")); target != "" {
+					return ParseInput(target, localHWID)
+				}
+			}
 		}
 	}
 
@@ -84,14 +117,16 @@ func ParseInput(raw string, localHWID string) types.ParseResult {
 		}
 	}
 
-	// 4. Raw JSON (HappRoutingProfile or Xray config/outbound)
+	// 4. Raw JSON (HappRoutingProfile, Xray config/array, or sing-box JSON)
 	if strings.HasPrefix(input, "{") || strings.HasPrefix(input, "[") {
-		var rp types.HappRoutingProfile
-		if err := json.Unmarshal([]byte(input), &rp); err == nil && (rp.Name != "" || len(rp.DirectSites) > 0 || len(rp.ProxySites) > 0 || len(rp.DirectIP) > 0) {
-			return types.ParseResult{
-				Type:           "routing",
-				RoutingProfile: &rp,
-				AutoActivate:   false,
+		if strings.HasPrefix(input, "{") {
+			var rp types.HappRoutingProfile
+			if err := json.Unmarshal([]byte(input), &rp); err == nil && (rp.Name != "" || len(rp.DirectSites) > 0 || len(rp.ProxySites) > 0 || len(rp.DirectIP) > 0) {
+				return types.ParseResult{
+					Type:           "routing",
+					RoutingProfile: &rp,
+					AutoActivate:   false,
+				}
 			}
 		}
 		nodes := ParseJSONNodes(input)
@@ -103,7 +138,21 @@ func ParseInput(raw string, localHWID string) types.ParseResult {
 		}
 	}
 
-	// 5. Base64-encoded list of links or multi-line URI list
+	// 5. WireGuard INI config (.conf) or Clash/Mihomo YAML (proxies:)
+	if wgNodes := ParseWireGuardINI(input); len(wgNodes) > 0 {
+		return types.ParseResult{
+			Type:  "nodes",
+			Nodes: wgNodes,
+		}
+	}
+	if clashNodes := ParseClashYAML(input); len(clashNodes) > 0 {
+		return types.ParseResult{
+			Type:  "nodes",
+			Nodes: clashNodes,
+		}
+	}
+
+	// 6. Base64-encoded list of links or multi-line URI list
 	nodes := ParseNodeList(input)
 	if len(nodes) > 0 {
 		return types.ParseResult{
@@ -180,13 +229,24 @@ func parsePerAppDeeplink(rest string) types.ParseResult {
 
 // ParseNodeList parses newline-separated or base64-encoded proxy URIs.
 func ParseNodeList(raw string) []types.ParsedNode {
-	content := strings.TrimSpace(raw)
+	content := strings.TrimSpace(strings.TrimPrefix(raw, "\uFEFF"))
 	if content == "" {
 		return nil
 	}
 	if !strings.Contains(content, "://") {
 		if decoded, err := decodeBase64Flexible(content); err == nil {
-			content = string(decoded)
+			content = strings.TrimSpace(strings.TrimPrefix(string(decoded), "\uFEFF"))
+			if wgNodes := ParseWireGuardINI(content); len(wgNodes) > 0 {
+				return wgNodes
+			}
+			if clashNodes := ParseClashYAML(content); len(clashNodes) > 0 {
+				return clashNodes
+			}
+			if strings.HasPrefix(content, "{") || strings.HasPrefix(content, "[") {
+				if jNodes := ParseJSONNodes(content); len(jNodes) > 0 {
+					return jNodes
+				}
+			}
 		}
 	}
 
@@ -203,10 +263,30 @@ func ParseNodeList(raw string) []types.ParsedNode {
 	return nodes
 }
 
-// ParseJSONNodes extracts proxy outbounds from an Xray config or outbound JSON object/array.
+// ParseJSONNodes extracts proxy outbounds from an Xray config, JSON array, or sing-box JSON.
 func ParseJSONNodes(raw string) []types.ParsedNode {
+	cleaned := strings.TrimSpace(strings.TrimPrefix(raw, "\uFEFF"))
+	if strings.HasPrefix(cleaned, "[") {
+		var arr []map[string]any
+		if err := json.Unmarshal([]byte(cleaned), &arr); err == nil {
+			var nodes []types.ParsedNode
+			for i, item := range arr {
+				if _, hasOutbounds := item["outbounds"]; hasOutbounds {
+					subB, _ := json.Marshal(item)
+					nodes = append(nodes, ParseJSONNodes(string(subB))...)
+					continue
+				}
+				if node, ok := parseSingleJSONOutbound(item, i); ok {
+					nodes = append(nodes, node)
+				}
+			}
+			return nodes
+		}
+		return nil
+	}
+
 	var full map[string]any
-	if err := json.Unmarshal([]byte(raw), &full); err == nil {
+	if err := json.Unmarshal([]byte(cleaned), &full); err == nil {
 		if outbounds, ok := full["outbounds"].([]any); ok {
 			var nodes []types.ParsedNode
 			for i, ob := range outbounds {
@@ -214,47 +294,460 @@ func ParseJSONNodes(raw string) []types.ParsedNode {
 				if !ok {
 					continue
 				}
-				proto, _ := obMap["protocol"].(string)
-				if proto == "" || proto == "freedom" || proto == "blackhole" || proto == "dns" {
-					continue
+				if node, ok := parseSingleJSONOutbound(obMap, i); ok {
+					nodes = append(nodes, node)
 				}
-				b, _ := json.Marshal(obMap)
-				tag, _ := obMap["tag"].(string)
-				if tag == "" {
-					tag = fmt.Sprintf("%s #%d", strings.ToUpper(proto), i+1)
-				}
-				addr, port := extractAddressPort(obMap)
-				nodes = append(nodes, types.ParsedNode{
-					Name:         tag,
-					CountryCode:  DetectCountryCode(tag),
-					Protocol:     proto,
-					Address:      addr,
-					Port:         port,
-					RawURI:       string(b),
-					OutboundJSON: b,
-				})
 			}
 			return nodes
 		}
-		if proto, ok := full["protocol"].(string); ok && proto != "" {
-			b, _ := json.Marshal(full)
-			tag, _ := full["tag"].(string)
-			if tag == "" {
-				tag = strings.ToUpper(proto)
-			}
-			addr, port := extractAddressPort(full)
-			return []types.ParsedNode{{
-				Name:         tag,
-				CountryCode:  DetectCountryCode(tag),
-				Protocol:     proto,
-				Address:      addr,
-				Port:         port,
-				RawURI:       string(b),
-				OutboundJSON: b,
-			}}
+		if node, ok := parseSingleJSONOutbound(full, 0); ok {
+			return []types.ParsedNode{node}
 		}
 	}
 	return nil
+}
+
+func parseSingleJSONOutbound(obMap map[string]any, idx int) (types.ParsedNode, bool) {
+	if proto, _ := obMap["protocol"].(string); proto != "" {
+		if proto == "freedom" || proto == "blackhole" || proto == "dns" || proto == "loopback" {
+			return types.ParsedNode{}, false
+		}
+		b, _ := json.Marshal(obMap)
+		tag, _ := obMap["tag"].(string)
+		if tag == "" {
+			tag = fmt.Sprintf("%s #%d", strings.ToUpper(proto), idx+1)
+		}
+		addr, port := extractAddressPort(obMap)
+		return types.ParsedNode{
+			Name:         tag,
+			CountryCode:  DetectCountryCode(tag),
+			Protocol:     proto,
+			Address:      addr,
+			Port:         port,
+			RawURI:       string(b),
+			OutboundJSON: b,
+		}, true
+	}
+
+	// sing-box outbound format ("type" + "server" + "server_port")
+	typ := strings.ToLower(stringFromAny(obMap["type"], ""))
+	if typ == "" || typ == "direct" || typ == "block" || typ == "dns" || typ == "selector" || typ == "urltest" {
+		return types.ParsedNode{}, false
+	}
+	host := stringFromAny(obMap["server"], "")
+	port := intFromAny(obMap["server_port"], 0)
+	if host == "" || port <= 0 {
+		return types.ParsedNode{}, false
+	}
+	tag := nonEmpty(stringFromAny(obMap["tag"], ""), fmt.Sprintf("%s #%d", strings.ToUpper(typ), idx+1))
+
+	var out map[string]any
+	proto := typ
+	switch typ {
+	case "vless":
+		user := map[string]any{
+			"id":         stringFromAny(obMap["uuid"], ""),
+			"encryption": "none",
+		}
+		if flow := stringFromAny(obMap["flow"], ""); flow != "" {
+			user["flow"] = flow
+		}
+		out = map[string]any{
+			"tag":      "proxy",
+			"protocol": "vless",
+			"settings": map[string]any{
+				"vnext": []any{map[string]any{"address": host, "port": port, "users": []any{user}}},
+			},
+			"streamSettings": buildStreamFromSingBox(obMap, host),
+		}
+	case "vmess":
+		out = map[string]any{
+			"tag":      "proxy",
+			"protocol": "vmess",
+			"settings": map[string]any{
+				"vnext": []any{map[string]any{
+					"address": host,
+					"port":    port,
+					"users": []any{map[string]any{
+						"id":       stringFromAny(obMap["uuid"], ""),
+						"alterId":  intFromAny(obMap["alter_id"], 0),
+						"security": stringFromAny(obMap["security"], "auto"),
+					}},
+				}},
+			},
+			"streamSettings": buildStreamFromSingBox(obMap, host),
+		}
+	case "trojan":
+		out = map[string]any{
+			"tag":      "proxy",
+			"protocol": "trojan",
+			"settings": map[string]any{
+				"servers": []any{map[string]any{
+					"address":  host,
+					"port":     port,
+					"password": stringFromAny(obMap["password"], ""),
+				}},
+			},
+			"streamSettings": buildStreamFromSingBox(obMap, host),
+		}
+	case "shadowsocks", "ss":
+		proto = "shadowsocks"
+		out = map[string]any{
+			"tag":      "proxy",
+			"protocol": "shadowsocks",
+			"settings": map[string]any{
+				"servers": []any{map[string]any{
+					"address":  host,
+					"port":     port,
+					"method":   stringFromAny(obMap["method"], ""),
+					"password": stringFromAny(obMap["password"], ""),
+				}},
+			},
+		}
+	case "hysteria2":
+		proto = "hysteria"
+		q := url.Values{}
+		q.Set("auth", stringFromAny(obMap["password"], ""))
+		if tlsMap, ok := obMap["tls"].(map[string]any); ok {
+			q.Set("sni", nonEmpty(stringFromAny(tlsMap["server_name"], ""), host))
+			if ins, ok := tlsMap["insecure"].(bool); ok && ins {
+				q.Set("insecure", "1")
+			}
+		}
+		if obfsMap, ok := obMap["obfs"].(map[string]any); ok {
+			q.Set("obfs", stringFromAny(obfsMap["type"], ""))
+			q.Set("obfs-password", stringFromAny(obfsMap["password"], ""))
+		}
+		uri := fmt.Sprintf("hy2://%s@%s?%s#%s",
+			url.QueryEscape(q.Get("auth")),
+			netJoinHostPort(host, port),
+			q.Encode(),
+			url.PathEscape(tag),
+		)
+		if node, err := parseHysteria2(uri); err == nil {
+			node.Name = tag
+			node.CountryCode = DetectCountryCode(tag)
+			return node, true
+		}
+		return types.ParsedNode{}, false
+	case "socks":
+		srv := map[string]any{"address": host, "port": port}
+		if u := stringFromAny(obMap["username"], ""); u != "" {
+			srv["users"] = []any{map[string]any{"user": u, "pass": stringFromAny(obMap["password"], "")}}
+		}
+		out = map[string]any{
+			"tag":      "proxy",
+			"protocol": "socks",
+			"settings": map[string]any{"servers": []any{srv}},
+		}
+	default:
+		return types.ParsedNode{}, false
+	}
+
+	b, _ := json.Marshal(out)
+	return types.ParsedNode{
+		Name:         tag,
+		CountryCode:  DetectCountryCode(tag),
+		Protocol:     proto,
+		Address:      host,
+		Port:         port,
+		RawURI:       string(b),
+		OutboundJSON: b,
+	}, true
+}
+
+func buildStreamFromSingBox(obMap map[string]any, defaultHost string) map[string]any {
+	q := url.Values{}
+	if tlsMap, ok := obMap["tls"].(map[string]any); ok {
+		enabled, hasEn := tlsMap["enabled"].(bool)
+		if !hasEn || enabled {
+			sni := nonEmpty(stringFromAny(tlsMap["server_name"], ""), defaultHost)
+			q.Set("sni", sni)
+			if realityMap, ok := tlsMap["reality"].(map[string]any); ok {
+				if rEn, ok := realityMap["enabled"].(bool); ok && rEn {
+					q.Set("security", "reality")
+					q.Set("pbk", stringFromAny(realityMap["public_key"], ""))
+					q.Set("sid", stringFromAny(realityMap["short_id"], ""))
+				}
+			}
+			if q.Get("security") == "" {
+				q.Set("security", "tls")
+			}
+			if ins, ok := tlsMap["insecure"].(bool); ok && ins {
+				q.Set("allowInsecure", "1")
+			}
+			if utlsMap, ok := tlsMap["utls"].(map[string]any); ok {
+				if fp := stringFromAny(utlsMap["fingerprint"], ""); fp != "" {
+					q.Set("fp", fp)
+				}
+			}
+			if alpnArr, ok := tlsMap["alpn"].([]any); ok && len(alpnArr) > 0 {
+				var items []string
+				for _, a := range alpnArr {
+					if s, ok := a.(string); ok && s != "" {
+						items = append(items, s)
+					}
+				}
+				if len(items) > 0 {
+					q.Set("alpn", strings.Join(items, ","))
+				}
+			}
+		}
+	}
+	if trMap, ok := obMap["transport"].(map[string]any); ok {
+		trType := strings.ToLower(stringFromAny(trMap["type"], "tcp"))
+		q.Set("type", trType)
+		if path := stringFromAny(trMap["path"], ""); path != "" {
+			q.Set("path", path)
+		}
+		if sn := stringFromAny(trMap["service_name"], ""); sn != "" {
+			q.Set("serviceName", sn)
+		}
+		if h := stringFromAny(trMap["host"], ""); h != "" {
+			q.Set("host", h)
+		} else if hdrs, ok := trMap["headers"].(map[string]any); ok {
+			if h := stringFromAny(hdrs["Host"], ""); h != "" {
+				q.Set("host", h)
+			}
+		}
+	}
+	return buildStreamSettings(q, defaultHost)
+}
+
+// ParseWireGuardINI parses standard WireGuard .conf INI configs into a node.
+func ParseWireGuardINI(raw string) []types.ParsedNode {
+	lower := strings.ToLower(raw)
+	if !strings.Contains(lower, "[interface]") || !strings.Contains(lower, "[peer]") {
+		return nil
+	}
+	var section, privKey, addr, mtu, pubKey, psk, endpoint, allowedIPs string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+			continue
+		}
+		kv := strings.SplitN(line, "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		k := strings.ToLower(strings.TrimSpace(kv[0]))
+		v := strings.TrimSpace(kv[1])
+		switch section {
+		case "interface":
+			switch k {
+			case "privatekey":
+				privKey = v
+			case "address":
+				addr = v
+			case "mtu":
+				mtu = v
+			}
+		case "peer":
+			switch k {
+			case "publickey":
+				pubKey = v
+			case "presharedkey":
+				psk = v
+			case "endpoint":
+				endpoint = v
+			case "allowedips":
+				allowedIPs = v
+			}
+		}
+	}
+	if privKey == "" || pubKey == "" || endpoint == "" {
+		return nil
+	}
+	q := url.Values{}
+	q.Set("publickey", pubKey)
+	if addr != "" {
+		q.Set("address", addr)
+	}
+	if mtu != "" {
+		q.Set("mtu", mtu)
+	}
+	if psk != "" {
+		q.Set("presharedkey", psk)
+	}
+	if allowedIPs != "" {
+		q.Set("allowedips", allowedIPs)
+	}
+	uri := fmt.Sprintf("wireguard://%s@%s?%s#%s", url.PathEscape(privKey), endpoint, q.Encode(), url.PathEscape("WireGuard"))
+	node, err := parseWireGuard(uri)
+	if err != nil {
+		return nil
+	}
+	return []types.ParsedNode{node}
+}
+
+// ParseClashYAML parses Clash / Mihomo YAML subscriptions containing a `proxies:` section.
+func ParseClashYAML(raw string) []types.ParsedNode {
+	if !strings.Contains(raw, "proxies:") {
+		return nil
+	}
+	var doc struct {
+		Proxies []map[any]any `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &doc); err != nil || len(doc.Proxies) == 0 {
+		return nil
+	}
+	var nodes []types.ParsedNode
+	for _, p := range doc.Proxies {
+		m := normalizeYAMLMap(p)
+		typ := strings.ToLower(stringFromAny(m["type"], ""))
+		name := nonEmpty(stringFromAny(m["name"], ""), stringFromAny(m["server"], ""))
+		host := stringFromAny(m["server"], "")
+		port := intFromAny(m["port"], 0)
+		if host == "" || port <= 0 {
+			continue
+		}
+		q := url.Values{}
+		if net := stringFromAny(m["network"], ""); net != "" {
+			q.Set("type", net)
+		}
+		if tlsBool, ok := m["tls"].(bool); ok && tlsBool {
+			q.Set("security", "tls")
+		}
+		if sni := nonEmpty(stringFromAny(m["servername"], ""), stringFromAny(m["sni"], "")); sni != "" {
+			q.Set("sni", sni)
+		}
+		if fp := stringFromAny(m["client-fingerprint"], ""); fp != "" {
+			q.Set("fp", fp)
+		}
+		if skip, ok := m["skip-cert-verify"].(bool); ok && skip {
+			q.Set("allowInsecure", "1")
+		}
+		if alpnArr, ok := m["alpn"].([]any); ok && len(alpnArr) > 0 {
+			var parts []string
+			for _, a := range alpnArr {
+				if s, ok := a.(string); ok && s != "" {
+					parts = append(parts, s)
+				}
+			}
+			q.Set("alpn", strings.Join(parts, ","))
+		}
+		if ro, ok := m["reality-opts"].(map[string]any); ok {
+			q.Set("security", "reality")
+			q.Set("pbk", stringFromAny(ro["public-key"], ""))
+			q.Set("sid", stringFromAny(ro["short-id"], ""))
+		}
+		if ws, ok := m["ws-opts"].(map[string]any); ok {
+			q.Set("type", "ws")
+			q.Set("path", stringFromAny(ws["path"], "/"))
+			if hdrs, ok := ws["headers"].(map[string]any); ok {
+				if h := stringFromAny(hdrs["Host"], ""); h != "" {
+					q.Set("host", h)
+				}
+			}
+		}
+		if grpc, ok := m["grpc-opts"].(map[string]any); ok {
+			q.Set("type", "grpc")
+			q.Set("serviceName", stringFromAny(grpc["grpc-service-name"], ""))
+		}
+
+		var uri string
+		switch typ {
+		case "vless":
+			q.Set("encryption", "none")
+			if flow := stringFromAny(m["flow"], ""); flow != "" {
+				q.Set("flow", flow)
+			}
+			uri = fmt.Sprintf("vless://%s@%s?%s#%s", url.PathEscape(stringFromAny(m["uuid"], "")), netJoinHostPort(host, port), q.Encode(), url.PathEscape(name))
+		case "trojan":
+			uri = fmt.Sprintf("trojan://%s@%s?%s#%s", url.PathEscape(stringFromAny(m["password"], "")), netJoinHostPort(host, port), q.Encode(), url.PathEscape(name))
+		case "ss":
+			method := stringFromAny(m["cipher"], "")
+			pass := stringFromAny(m["password"], "")
+			cred := base64.RawURLEncoding.EncodeToString([]byte(method + ":" + pass))
+			uri = fmt.Sprintf("ss://%s@%s#%s", cred, netJoinHostPort(host, port), url.PathEscape(name))
+		case "vmess":
+			vmap := map[string]any{
+				"v":    "2",
+				"ps":   name,
+				"add":  host,
+				"port": port,
+				"id":   stringFromAny(m["uuid"], ""),
+				"aid":  intFromAny(m["alterId"], 0),
+				"scy":  stringFromAny(m["cipher"], "auto"),
+				"net":  nonEmpty(q.Get("type"), "tcp"),
+				"path": q.Get("path"),
+				"host": q.Get("host"),
+				"sni":  q.Get("sni"),
+				"fp":   q.Get("fp"),
+				"alpn": q.Get("alpn"),
+			}
+			if q.Get("security") == "tls" {
+				vmap["tls"] = "tls"
+			}
+			if q.Get("allowInsecure") == "1" {
+				vmap["allowInsecure"] = true
+			}
+			vb, _ := json.Marshal(vmap)
+			uri = "vmess://" + base64.StdEncoding.EncodeToString(vb)
+		case "hysteria2", "hy2":
+			if obfs := stringFromAny(m["obfs"], ""); obfs != "" {
+				q.Set("obfs", obfs)
+				q.Set("obfs-password", stringFromAny(m["obfs-password"], ""))
+			}
+			if mports := stringFromAny(m["ports"], ""); mports != "" {
+				q.Set("mport", mports)
+			}
+			uri = fmt.Sprintf("hy2://%s@%s?%s#%s", url.PathEscape(stringFromAny(m["password"], "")), netJoinHostPort(host, port), q.Encode(), url.PathEscape(name))
+		case "socks5":
+			if u := stringFromAny(m["username"], ""); u != "" {
+				uri = fmt.Sprintf("socks5://%s:%s@%s#%s", url.PathEscape(u), url.PathEscape(stringFromAny(m["password"], "")), netJoinHostPort(host, port), url.PathEscape(name))
+			} else {
+				uri = fmt.Sprintf("socks5://%s#%s", netJoinHostPort(host, port), url.PathEscape(name))
+			}
+		case "wireguard":
+			priv := stringFromAny(m["private-key"], "")
+			pub := stringFromAny(m["public-key"], "")
+			if priv == "" || pub == "" {
+				continue
+			}
+			wq := url.Values{}
+			wq.Set("publickey", pub)
+			if ip := stringFromAny(m["ip"], ""); ip != "" {
+				if !strings.Contains(ip, "/") {
+					ip += "/32"
+				}
+				wq.Set("address", ip)
+			}
+			if mtu := intFromAny(m["mtu"], 0); mtu > 0 {
+				wq.Set("mtu", strconv.Itoa(mtu))
+			}
+			if psk := stringFromAny(m["pre-shared-key"], ""); psk != "" {
+				wq.Set("presharedkey", psk)
+			}
+			uri = fmt.Sprintf("wireguard://%s@%s?%s#%s", url.PathEscape(priv), netJoinHostPort(host, port), wq.Encode(), url.PathEscape(name))
+		default:
+			continue
+		}
+		if node, err := ParseNodeURI(uri); err == nil {
+			node.Name = name
+			node.CountryCode = DetectCountryCode(name)
+			nodes = append(nodes, node)
+		}
+	}
+	return nodes
+}
+
+func normalizeYAMLMap(in map[any]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		ks := fmt.Sprint(k)
+		switch x := v.(type) {
+		case map[any]any:
+			out[ks] = normalizeYAMLMap(x)
+		default:
+			out[ks] = v
+		}
+	}
+	return out
 }
 
 // ParseNodeURI parses a single vless/vmess/trojan/ss/hy2/socks/wireguard URI into an Xray outbound.
@@ -269,7 +762,7 @@ func ParseNodeURI(uri string) (types.ParsedNode, error) {
 		return parseTrojan(uri)
 	case strings.HasPrefix(lower, "ss://"):
 		return parseShadowsocks(uri)
-	case strings.HasPrefix(lower, "socks://") || strings.HasPrefix(lower, "socks5://"):
+	case strings.HasPrefix(lower, "socks://") || strings.HasPrefix(lower, "socks5://") || strings.HasPrefix(lower, "socks4://"):
 		return parseSocks(uri)
 	case strings.HasPrefix(lower, "hy2://") || strings.HasPrefix(lower, "hysteria2://") || strings.HasPrefix(lower, "hysteria://"):
 		return parseHysteria2(uri)
@@ -287,6 +780,9 @@ func parseVLESS(raw string) (types.ParsedNode, error) {
 	}
 	uuid := u.User.Username()
 	host := u.Hostname()
+	if host == "" {
+		return types.ParsedNode{}, fmt.Errorf("missing vless host")
+	}
 	port, _ := strconv.Atoi(u.Port())
 	if port == 0 {
 		port = 443
@@ -335,6 +831,9 @@ func parseTrojan(raw string) (types.ParsedNode, error) {
 	}
 	password := u.User.Username()
 	host := u.Hostname()
+	if host == "" {
+		return types.ParsedNode{}, fmt.Errorf("missing trojan host")
+	}
 	port, _ := strconv.Atoi(u.Port())
 	if port == 0 {
 		port = 443
@@ -438,10 +937,18 @@ func parseVMess(raw string) (types.ParsedNode, error) {
 	q.Set("alpn", stringFromAny(cfg["alpn"], ""))
 	if ins, ok := cfg["allowInsecure"].(bool); ok && ins {
 		q.Set("allowInsecure", "1")
+	} else if insNum, ok := cfg["allowInsecure"].(float64); ok && insNum == 1 {
+		q.Set("allowInsecure", "1")
 	} else if insStr, ok := cfg["allowInsecure"].(string); ok && isTruthyParam(insStr) {
 		q.Set("allowInsecure", "1")
 	} else if vc, ok := cfg["verify_cert"].(bool); ok && !vc {
 		q.Set("allowInsecure", "1")
+	}
+	if strings.EqualFold(q.Get("type"), "grpc") && q.Get("serviceName") == "" {
+		q.Set("serviceName", q.Get("path"))
+	}
+	if tlsVal := strings.ToLower(q.Get("security")); isTruthyParam(tlsVal) {
+		q.Set("security", "tls")
 	}
 
 	outbound := map[string]any{
@@ -575,6 +1082,9 @@ func parseSocks(raw string) (types.ParsedNode, error) {
 		return types.ParsedNode{}, err
 	}
 	host := u.Hostname()
+	if host == "" {
+		return types.ParsedNode{}, fmt.Errorf("missing socks host")
+	}
 	port, _ := strconv.Atoi(u.Port())
 	if port == 0 {
 		port = 1080
@@ -582,8 +1092,21 @@ func parseSocks(raw string) (types.ParsedNode, error) {
 	name := decodeRemark(u.Fragment, host)
 	srv := map[string]any{"address": host, "port": port}
 	if u.User != nil && u.User.Username() != "" {
-		pass, _ := u.User.Password()
-		srv["users"] = []any{map[string]any{"user": u.User.Username(), "pass": pass}}
+		user := u.User.Username()
+		pass, hasPass := u.User.Password()
+		// Shadowrocket / Telegram style: socks://base64(user:pass)@host:port#name
+		if !hasPass {
+			if decoded, err := decodeBase64Flexible(user); err == nil {
+				parts := strings.SplitN(string(decoded), ":", 2)
+				if len(parts) == 2 {
+					user, pass = parts[0], parts[1]
+					hasPass = true
+				}
+			}
+		}
+		if hasPass || user != "" {
+			srv["users"] = []any{map[string]any{"user": user, "pass": pass}}
+		}
 	}
 	outbound := map[string]any{
 		"tag":      "proxy",
@@ -646,7 +1169,7 @@ func parseHysteria2(raw string) (types.ParsedNode, error) {
 		"auth":    password,
 	}
 	mport := strings.TrimSpace(nonEmpty(q.Get("mport"), mportFromHost))
-	if strings.Contains(mport, "-") {
+	if strings.ContainsAny(mport, "-,") {
 		hySettings["udphop"] = map[string]any{
 			"ports":    mport,
 			"interval": 30,
@@ -785,10 +1308,14 @@ func parseWireGuard(raw string) (types.ParsedNode, error) {
 	}
 	if resRaw := strings.TrimSpace(q.Get("reserved")); resRaw != "" {
 		var resBytes []int
-		for _, part := range strings.Split(resRaw, ",") {
-			if n, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && n >= 0 && n <= 255 {
-				resBytes = append(resBytes, n)
+		if strings.Contains(resRaw, ",") {
+			for _, part := range strings.Split(resRaw, ",") {
+				if n, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && n >= 0 && n <= 255 {
+					resBytes = append(resBytes, n)
+				}
 			}
+		} else if decoded, err := decodeBase64Flexible(resRaw); err == nil && len(decoded) == 3 {
+			resBytes = []int{int(decoded[0]), int(decoded[1]), int(decoded[2])}
 		}
 		if len(resBytes) == 3 {
 			settings["reserved"] = resBytes
@@ -874,7 +1401,10 @@ func buildStreamSettings(q url.Values, defaultHost string) map[string]any {
 		}
 		ss["wsSettings"] = ws
 	case "grpc":
-		grpc := map[string]any{"serviceName": q.Get("serviceName")}
+		grpc := map[string]any{"serviceName": nonEmpty(q.Get("serviceName"), nonEmpty(q.Get("servicename"), q.Get("service_name")))}
+		if auth := q.Get("authority"); auth != "" {
+			grpc["authority"] = auth
+		}
 		if q.Get("mode") == "multi" {
 			grpc["multiMode"] = true
 		}
@@ -889,7 +1419,14 @@ func buildStreamSettings(q url.Values, defaultHost string) map[string]any {
 		}
 		ss["httpSettings"] = httpSet
 	case "kcp":
-		ss["kcpSettings"] = map[string]any{}
+		kcp := map[string]any{}
+		if ht := q.Get("headerType"); ht != "" {
+			kcp["header"] = map[string]any{"type": ht}
+		}
+		if seed := q.Get("seed"); seed != "" {
+			kcp["seed"] = seed
+		}
+		ss["kcpSettings"] = kcp
 	case "quic":
 		quicSet := map[string]any{}
 		if sec := q.Get("quicSecurity"); sec != "" {
@@ -1060,14 +1597,32 @@ func DetectCountryCode(name string) string {
 }
 
 func decodeBase64Flexible(s string) ([]byte, error) {
-	s = strings.TrimSpace(s)
-	if m := len(s) % 4; m != 0 {
-		s += strings.Repeat("=", 4-m)
+	cleaned := strings.NewReplacer("\r", "", "\n", "", " ", "", "\t", "").Replace(strings.TrimSpace(s))
+	if cleaned == "" {
+		return nil, fmt.Errorf("empty base64 input")
 	}
-	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
-		return b, nil
+	if unesc, err := url.QueryUnescape(cleaned); err == nil && strings.ContainsAny(cleaned, "%") {
+		cleaned = strings.NewReplacer("\r", "", "\n", "", " ", "", "\t", "").Replace(unesc)
 	}
-	return base64.URLEncoding.DecodeString(s)
+	padded := cleaned
+	if m := len(padded) % 4; m != 0 {
+		padded += strings.Repeat("=", 4-m)
+	}
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.URLEncoding,
+		base64.RawStdEncoding,
+		base64.RawURLEncoding,
+	} {
+		candidate := padded
+		if enc == base64.RawStdEncoding || enc == base64.RawURLEncoding {
+			candidate = strings.TrimRight(cleaned, "=")
+		}
+		if b, err := enc.DecodeString(candidate); err == nil {
+			return b, nil
+		}
+	}
+	return nil, fmt.Errorf("invalid base64")
 }
 
 func decodeRemark(frag string, fallback string) string {

@@ -92,3 +92,30 @@ func TestFetchHappHeadersAndBodyMetadata(t *testing.T) {
 		t.Fatalf("expected 2 nodes, got %d", len(res.Nodes))
 	}
 }
+
+func TestFetchClashYAMLAndContentDisposition(t *testing.T) {
+	mockClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			h := make(http.Header)
+			h.Set("Content-Disposition", `attachment; filename*=UTF-8''Frieren%20Clash`)
+			body := "\uFEFFproxies:\n  - name: NL Clash\n    type: vless\n    server: nl.example.com\n    port: 443\n    uuid: 11111111-1111-1111-1111-111111111111\n    tls: true\n"
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     h,
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}),
+	}
+	res, err := FetchWithClient(context.Background(), mockClient, types.FetchSubscriptionRequest{
+		URL: "https://example.com/clash",
+	})
+	if err != nil {
+		t.Fatalf("Fetch Clash YAML failed: %v", err)
+	}
+	if res.Meta.Title != "Frieren Clash" {
+		t.Fatalf("expected Content-Disposition title, got %q", res.Meta.Title)
+	}
+	if len(res.Nodes) != 1 || res.Nodes[0].Protocol != "vless" {
+		t.Fatalf("expected 1 Clash vless node, got %+v", res.Nodes)
+	}
+}

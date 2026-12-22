@@ -136,8 +136,7 @@ class AboutScreen extends ConsumerWidget {
                             label: sStr.xrayVersionLabel,
                             value: xrayLabel,
                             tokens: tokens,
-                            trailingIcon: Icons.system_update_alt_rounded,
-                            onTap: () => _checkXrayCore(context, ref, sStr),
+                            onTap: () => copyValue(sStr.xrayVersionLabel, xrayLabel),
                           ),
                           _RowDivider(tokens.cardBorder),
                           _InfoSpecRow(
@@ -218,23 +217,21 @@ class AboutScreen extends ConsumerWidget {
                           _RowDivider(tokens.cardBorder),
                           _InfoSpecRow(
                             label: sStr.websiteLabel,
-                            value: FrierenAppMeta.websiteUrl.isNotEmpty
-                                ? FrierenAppMeta.websiteUrl
-                                : sStr.websiteSoon,
+                            value: FrierenAppMeta.websiteUrl,
                             tokens: tokens,
-                            isMutedValue: FrierenAppMeta.websiteUrl.isEmpty,
-                            isLink: FrierenAppMeta.websiteUrl.isNotEmpty,
-                            onTap: () {
-                              if (FrierenAppMeta.websiteUrl.isEmpty) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(sStr.updateMirrorsPending),
-                                  ),
-                                );
-                              } else {
-                                openExternal(FrierenAppMeta.websiteUrl);
-                              }
-                            },
+                            isLink: true,
+                            onTap: () =>
+                                openExternal(FrierenAppMeta.websiteUrl),
+                          ),
+                          _RowDivider(tokens.cardBorder),
+                          _InfoSpecRow(
+                            label: sStr.cabinetSiteLabel,
+                            value: FrierenAppMeta.mainSiteUrl,
+                            tokens: tokens,
+                            leadingValueIcon: Icons.public_rounded,
+                            isLink: true,
+                            onTap: () =>
+                                openExternal(FrierenAppMeta.mainSiteUrl),
                           ),
                           _RowDivider(tokens.cardBorder),
                           _InfoSpecRow(
@@ -280,7 +277,6 @@ class AboutScreen extends ConsumerWidget {
                     sStr: sStr,
                     onCheckUpdates: () =>
                         ref.read(appUpdateProvider.notifier).checkForUpdates(),
-                    onCheckXray: () => _checkXrayCore(context, ref, sStr),
                     onOpenDownload: () {
                       final release = updateState.latestRelease;
                       final shaPart = (release != null &&
@@ -306,56 +302,6 @@ class AboutScreen extends ConsumerWidget {
       ),
     );
   }
-
-  Future<void> _checkXrayCore(
-    BuildContext context,
-    WidgetRef ref,
-    AppStrings sStr,
-  ) async {
-    try {
-      final res = await ref.read(vpnControllerProvider).checkXrayUpdate();
-      if (!context.mounted) return;
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(sStr.xrayCoreTitle),
-          content: Text(
-            res.updateAvailable
-                ? (sStr.isEn
-                    ? 'A newer Xray-core version is available: ${res.latestVersion} (current: ${res.currentVersion}).'
-                    : 'Доступна новая версия Xray-core: ${res.latestVersion} (установлена: ${res.currentVersion}).')
-                : (sStr.isEn
-                    ? 'Xray-core is up to date (${res.currentVersion}).'
-                    : 'Установлена актуальная версия Xray-core (${res.currentVersion}).'),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                launchUrl(Uri.parse(res.releaseUrl),
-                    mode: LaunchMode.externalApplication);
-              },
-              child: Text(sStr.isEn ? 'Releases' : 'Релиз на GitHub'),
-            ),
-            if (res.updateAvailable && res.canAutoUpdate)
-              FilledButton(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  ref
-                      .read(vpnControllerProvider)
-                      .runXrayCoreUpdate(targetVersion: 'latest');
-                },
-                child: Text(sStr.isEn ? 'Update' : 'Обновить'),
-              ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(sStr.cancel),
-            ),
-          ],
-        ),
-      );
-    } catch (_) {}
-  }
 }
 
 class _RowDivider extends StatelessWidget {
@@ -372,7 +318,6 @@ class _InfoSpecRow extends StatelessWidget {
   final FrierenThemeTokens tokens;
   final bool mono;
   final bool isLink;
-  final bool isMutedValue;
   final IconData? leadingValueIcon;
   final IconData? trailingIcon;
   final VoidCallback? onTap;
@@ -383,7 +328,6 @@ class _InfoSpecRow extends StatelessWidget {
     required this.tokens,
     this.mono = false,
     this.isLink = false,
-    this.isMutedValue = false,
     this.leadingValueIcon,
     this.trailingIcon,
     this.onTap,
@@ -392,11 +336,7 @@ class _InfoSpecRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isWide = MediaQuery.of(context).size.width >= 600;
-    final valueColor = isMutedValue
-        ? tokens.mutedText
-        : isLink
-            ? tokens.staffGold
-            : Colors.white;
+    final valueColor = isLink ? tokens.staffGold : Colors.white;
 
     return Material(
       type: MaterialType.transparency,
@@ -508,7 +448,6 @@ class _UpdateStatusCard extends StatelessWidget {
   final FrierenThemeTokens tokens;
   final AppStrings sStr;
   final VoidCallback onCheckUpdates;
-  final VoidCallback onCheckXray;
   final VoidCallback onOpenDownload;
 
   const _UpdateStatusCard({
@@ -516,7 +455,6 @@ class _UpdateStatusCard extends StatelessWidget {
     required this.tokens,
     required this.sStr,
     required this.onCheckUpdates,
-    required this.onCheckXray,
     required this.onOpenDownload,
   });
 
@@ -622,25 +560,13 @@ class _UpdateStatusCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 16),
-          Wrap(
-            spacing: 10,
-            runSpacing: 8,
-            alignment: WrapAlignment.center,
-            children: [
-              FilledButton(
-                onPressed: isChecking
-                    ? null
-                    : (hasUpdate ? onOpenDownload : onCheckUpdates),
-                child: Text(
-                  hasUpdate ? sStr.downloadUpdateBtn : sStr.checkUpdatesBtn,
-                ),
-              ),
-              OutlinedButton.icon(
-                onPressed: onCheckXray,
-                icon: const Icon(Icons.memory_rounded, size: 15),
-                label: Text(sStr.checkXrayUpdate),
-              ),
-            ],
+          FilledButton(
+            onPressed: isChecking
+                ? null
+                : (hasUpdate ? onOpenDownload : onCheckUpdates),
+            child: Text(
+              hasUpdate ? sStr.downloadUpdateBtn : sStr.checkUpdatesBtn,
+            ),
           ),
         ],
       ),

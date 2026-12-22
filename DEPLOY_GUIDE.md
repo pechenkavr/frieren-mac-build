@@ -1,4 +1,4 @@
-# FrierenVPN — Полная инструкция по пушу, сборке, деплою и релизу (актуально для `1.0.38+201`)
+# FrierenVPN — Полная инструкция по пушу, сборке, деплою и релизу (актуально для `1.0.40+202`)
 
 Документ описывает актуальную архитектуру серверов (Edge Web VPS + Media/Data VPS через SSH-туннель), порядок обновления версий, правила `git push` без конфликта тегов, CI/CD-пайплайны на Gitea и GitHub, подпись Android APK, сборку macOS/Windows/Linux, выкладку сайта и сводку изменений вплоть до `1.0.38`.
 
@@ -31,13 +31,11 @@
   - `https://download.frieren.lol` -> проксирует статику сайта на локальный Docker-контейнер `frieren-app-site` (`127.0.0.1:18080`).
   - `https://download.frieren.lol/updates/*` и `https://updates.frieren.lol/updates/*` -> проксируют через SSH-туннель на `127.0.0.1:18081` (Nginx на Media-сервере).
   - `https://updates.frieren.lol/` -> `302` редирект на `https://download.frieren.lol`.
-- **Постоянный туннель `frieren-tunnel.service` (`autossh`, ключ `/root/.ssh/id_old_db` -> `root@31.77.151.250:10000`):**
-  - `-L 127.0.0.1:9090:127.0.0.1:9090` (`FrierenDB v2`)
-  - `-L 127.0.0.1:9091:127.0.0.1:9091` (`frieren_payments v2`)
-  - `-L 127.0.0.1:18081:127.0.0.1:18080` (раздача `/var/www/frieren-updates/updates` с Media-сервера)
-  - `-R 127.0.0.1:14180:127.0.0.1:4180` (обратный проброс будущего `frieren_main_site` на порт `4180`)
+- **Постоянный туннель `frieren-tunnel.service` (`autossh`, ключ `/root/.ssh/id_old_db` -> `root@48.102.37.161:10000`):**
+  - `-L 127.0.0.1:18081:127.0.0.1:18080` (раздача `/var/www/frieren-updates/updates` с Media-сервера в Финляндии; старый IP `31.77.151.250` заблокирован)
+  - Основные бэкенд-сервисы (`FrierenDB`, `frieren_payments`, `frieren_xui`, `tg_sell_bot`, `adm_panel_frieren`) работают в Docker на Германии (`51.195.109.154`, `/opt/frieren`)
 
-### Сервер 2 — Media & Data VPS (`root@media`, IP `31.77.151.250`, SSH порт `10000`)
+### Сервер 2 — Media & Updates VPS (`hub.frieren.lol`, IP `48.102.37.161`, SSH порт `10000`)
 - **Хранилище релизов (`/var/www/frieren-updates/updates`):** сюда CI из `frieren-apps` продолжает заливать установщики и `versions.json`, поэтому 10 GB диск Edge VPS не забивается.
 - **Локальный Nginx (`/etc/nginx/conf.d/frieren-updates-local.conf`):** слушает строго `127.0.0.1:18080` (снаружи не торчит), отдаёт `/updates/versions.json` и `/updates/mirrors.json` с `Cache-Control: no-store, max-age=0` + CORS `*`, а `/updates/files/*` с `Accept-Ranges: bytes` и `Cache-Control: no-cache, must-revalidate`.
 - **Постоянный Android release keystore (вне веб-корня и вне Git):**
@@ -52,7 +50,7 @@
 
 Перед выпуском нового патча обновите:
 
-1. `frieren_app/app/pubspec.yaml` -> `version: X.Y.Z+B` (сейчас `1.0.38+201`)
+1. `frieren_app/app/pubspec.yaml` -> `version: X.Y.Z+B` (сейчас `1.0.40+202`)
 2. `frieren_app/app/lib/features/about/app_update_service.dart` -> fallback `defaultValue: 'X.Y.Z'` и `defaultValue: B` в `FrierenAppMeta`
 3. `frieren_app/.gitea/workflows/release-build.yml` -> `inputs.version.default` и `inputs.build_number.default` *(при сборке тегом `build_number` берётся как `200 + github.run_number`)*
 4. `frieren_app/.github/workflows/build-macos.yml` -> `inputs.version.default` и `inputs.build_number.default`
@@ -105,7 +103,7 @@ node preview-server.js
 
 ### Как устроена публикация в `versions.json`
 Все сборочные воркфлоу вызывают `scripts/generate_release_manifest.py --keep-last 24`. Скрипт:
-1. Скачивает текущий `versions.json` с Media-сервера (`31.77.151.250:10000`, `/var/www/frieren-updates/updates/versions.json`).
+1. Скачивает текущий `versions.json` с Media-сервера (`48.102.37.161:10000`, `/var/www/frieren-updates/updates/versions.json`).
 2. Добавляет/обновляет артефакт **только своей платформы**, сохраняя записи остальных ОС нетронутыми.
 3. Обновляет `latest.<os>` на новую версию **только после того, как бинарник реально залит** на сервер.
 4. На сайте `app.js` дополнительно ищет последний релиз с валидным артефактом (`size > 0`) для каждой платформы, поэтому если на новую версию собраны Android/Windows/Linux, а macOS ещё нет, карточка macOS всё равно отдаст последнюю рабочую `.dmg`.
@@ -147,10 +145,10 @@ git push github main
 2. В **GitHub** (`github.com/pechenkavr/frieren-mac-build` -> Actions) запустить **`Build & Publish macOS Universal (.dmg)`** и/или **`Build & Publish Windows Installer (.exe)`**.
 
 ### Локальная сборка и публикация Windows-установщика
-Требуются Go, Flutter, Inno Setup 6 (`ISCC.exe`) и доступ по SSH к Media-серверу (`31.77.151.250:10000`):
+Требуются Go, Flutter, Inno Setup 6 (`ISCC.exe`) и доступ по SSH к Media-серверу (`48.102.37.161:10000`):
 ```powershell
 cd "c:\Frieren VPN project\frieren_app"
-.\scripts\publish_windows.ps1 -Version "X.Y.Z" -BuildNumber B -HostIp "31.77.151.250" -Port 10000
+.\scripts\publish_windows.ps1 -Version "X.Y.Z" -BuildNumber B -HostIp "48.102.37.161" -Port 10000
 ```
 
 ---
@@ -219,7 +217,7 @@ curl -I http://127.0.0.1:18081/updates/versions.json  # media через SSH-т�
 - **Сайт (`frieren_app_site`):** если для какой-то ОС нет артефакта в свежем релизе, `app.js` берёт последнюю валидную сборку для этой платформы (`size > 0`).
 
 ### `1.0.36` (build `100`) — коммиты `5c0627a`, `d948127`
-- **Постоянный Android keystore** на `31.77.151.250:/root/.frieren-signing/frieren-release.jks`, фикс `fdsan`/`SIGABRT` при отключении (`detachFd()`), кнопка `⇄ Сервер` в шторке.
+- **Постоянный Android keystore** на `48.102.37.161:/root/.frieren-signing/frieren-release.jks`, фикс `fdsan`/`SIGABRT` при отключении (`detachFd()`), кнопка `⇄ Сервер` в шторке.
 - **4G/LTE & 464XLAT:** нативный `HostResolver`, `TUN MTU = 1280`, `disablePathMTUDiscovery = true` для Hysteria2 QUIC, пред-резолв IP для всех протоколов, port-hopping (`udphop`), `wireguard://`.
 - **Экономия батареи и тихий Windows-пинг:** `loglevel = "warning"`, остановка фоновых анимаций в стационарных состояниях, `STATS_THROTTLE_MS = 3000`, `HideWindow: true` / `-H=windowsgui`.
 - **GeoIP/GeoSite и FakeDNS:** запрет повторной перекачки гео-баз при обновлении подписок, отключение `fake_dns_enabled` по умолчанию (`v2 -> v3`).

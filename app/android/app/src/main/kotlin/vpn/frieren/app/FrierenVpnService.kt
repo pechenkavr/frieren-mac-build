@@ -62,6 +62,49 @@ class FrierenVpnService : VpnService(), CoreCallback {
         var logSink: EventChannel.EventSink? = null
         @Volatile
         var progressSink: EventChannel.EventSink? = null
+
+        @Volatile
+        private var activeInstance: FrierenVpnService? = null
+
+        fun isActiveOrConnecting(): Boolean {
+            val inst = activeInstance
+            if (inst != null) {
+                if (inst.currentState == "connected" || inst.currentState == "connecting") {
+                    return true
+                }
+            }
+            val goState = runCatching {
+                JSONObject(Mobile.getStatus()).optString("state", "disconnected")
+            }.getOrDefault("disconnected")
+            return goState == "connected" || goState == "connecting"
+        }
+
+        fun requestStopFromOutside(context: Context) {
+            val appCtx = context.applicationContext
+            val inst = activeInstance
+            if (inst != null) {
+                inst.initiateStop()
+                return
+            }
+            // Fallback when the tile is tapped while the service reference is gone
+            // (e.g. stale Go core state or OS restarted process). stopService is
+            // permitted from background contexts on Android 12+.
+            runCatching {
+                appCtx.stopService(Intent(appCtx, FrierenVpnService::class.java))
+            }
+            Thread {
+                runCatching { Mobile.stopVPN() }
+                runCatching { stateSink?.success("""{"state":"disconnected"}""") }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    runCatching {
+                        TileService.requestListeningState(
+                            appCtx,
+                            ComponentName(appCtx, FrierenTileService::class.java)
+                        )
+                    }
+                }
+            }.start()
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -102,6 +145,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         Mobile.setCallback(this)
         Mobile.setHostResolver(object : HostResolver {
             override fun resolveHost(host: String): String {
@@ -132,15 +176,25 @@ class FrierenVpnService : VpnService(), CoreCallback {
         }.getOrDefault(false)
     }
 
+    internal fun initiateStop() {
+        val gen = ++opGeneration
+        isTunnelActive = false
+        currentState = "disconnected"
+        lastRxBps = 0L
+        lastTxBps = 0L
+        mainHandler.post {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.cancel(NOTIF_ID)
+            requestTileRefresh()
+        }
+        tunnelExecutor.execute { stopTunnelWork(gen) }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                val gen = ++opGeneration
-                currentState = "disconnected"
-                lastRxBps = 0L
-                lastTxBps = 0L
-                refreshNotification(force = true)
-                tunnelExecutor.execute { stopTunnelWork(gen) }
+                initiateStop()
             }
             ACTION_NEXT_SERVER -> {
                 // Redirect user into the app instead of cycling servers blindly in the background
@@ -329,11 +383,18 @@ class FrierenVpnService : VpnService(), CoreCallback {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         opGeneration++
         isTunnelActive = false
         currentState = "disconnected"
         runCatching { Mobile.clearCallback() }
         tunnelExecutor.execute { runCatching { Mobile.stopVPN() } }
+        mainHandler.post {
+            runCatching { stateSink?.success("""{"state":"disconnected"}""") }
+            requestTileRefresh()
+        }
         super.onDestroy()
     }
 

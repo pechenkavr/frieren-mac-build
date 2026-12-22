@@ -112,7 +112,8 @@ class AppStrings {
   String get deviceInfoLabel => isEn ? 'Device' : 'Об устройстве';
   String get telegramLabel => isEn ? 'Telegram' : 'Телеграм';
   String get botLabel => isEn ? 'Subscription bot' : 'Бот подписок';
-  String get websiteLabel => isEn ? 'Website' : 'Сайт';
+  String get websiteLabel => isEn ? 'Downloads' : 'Скачивание';
+  String get cabinetSiteLabel => isEn ? 'Personal account' : 'Личный кабинет';
   String get websiteSoon => isEn ? 'Coming soon' : 'Скоро';
   String get thirdPartyLicenses => 'Third-Party Licenses';
   String get showWord => isEn ? 'Show' : 'Показать';

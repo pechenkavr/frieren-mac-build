@@ -8,17 +8,18 @@ import 'package:http/http.dart' as http;
 abstract final class FrierenAppMeta {
   static const String appVersion = String.fromEnvironment(
     'FRIEREN_APP_VERSION',
-    defaultValue: '1.0.38',
+    defaultValue: '1.0.40',
   );
   static const int appBuild = int.fromEnvironment(
     'FRIEREN_APP_BUILD',
-    defaultValue: 201,
+    defaultValue: 202,
   );
   static const String appVersionDisplay = '$appVersion ($appBuild)';
 
   static const String telegramSupportUrl = 'https://t.me/FrierenVPN_Support_bot';
   static const String telegramBotUrl = 'https://t.me/FrierenVPN_bot';
   static const String websiteUrl = 'https://download.frieren.lol';
+  static const String mainSiteUrl = 'https://site.frieren.lol';
 
   /// Origin + bootstrap mirrors for updates & dynamic mirror list discovery.
   static const List<String> bootstrapMirrors = <String>[

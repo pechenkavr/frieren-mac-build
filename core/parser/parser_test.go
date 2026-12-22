@@ -138,3 +138,115 @@ func TestParseExtendedProtocolsAndEdgeCases(t *testing.T) {
 		t.Fatalf("unexpected wireguard node: %+v", wg)
 	}
 }
+
+func TestParseAllExtendedSubscriptionFormats(t *testing.T) {
+	// 1. sub://<base64> and ssconf:// and incy:// and clash://install-config?url=
+	subB64 := base64.RawURLEncoding.EncodeToString([]byte("https://site.frieren.lol/sub/test123"))
+	rSub := ParseInput("sub://"+subB64, "hw1")
+	if rSub.Type != "subscription_url" || rSub.URL != "https://site.frieren.lol/sub/test123" {
+		t.Fatalf("sub:// failed: %+v", rSub)
+	}
+	rSsconf := ParseInput("ssconf://example.org/outline.json", "hw1")
+	if rSsconf.Type != "subscription_url" || rSsconf.URL != "https://example.org/outline.json" {
+		t.Fatalf("ssconf:// failed: %+v", rSsconf)
+	}
+	rIncy := ParseInput("incy://add/https://site.frieren.lol/sub/abc", "hw1")
+	if rIncy.Type != "subscription_url" || rIncy.URL != "https://site.frieren.lol/sub/abc" {
+		t.Fatalf("incy://add failed: %+v", rIncy)
+	}
+	rClash := ParseInput("clash://install-config?url=https%3A%2F%2Fexample.org%2Fclash.yaml", "hw1")
+	if rClash.Type != "subscription_url" || rClash.URL != "https://example.org/clash.yaml" {
+		t.Fatalf("clash:// failed: %+v", rClash)
+	}
+
+	// 2. Xray JSON array format
+	arrJSON := `[
+		{"tag":"DE Array","protocol":"vless","settings":{"vnext":[{"address":"de.example.com","port":443,"users":[{"id":"11111111-1111-1111-1111-111111111111","encryption":"none"}]}]}},
+		{"tag":"FI Array","protocol":"trojan","settings":{"servers":[{"address":"fi.example.com","port":443,"password":"pw"}]}}
+	]`
+	rArr := ParseInput(arrJSON, "hw1")
+	if rArr.Type != "nodes" || len(rArr.Nodes) != 2 || rArr.Nodes[0].CountryCode != "DE" || rArr.Nodes[1].Protocol != "trojan" {
+		t.Fatalf("JSON array parse failed: %+v", rArr)
+	}
+
+	// 3. sing-box JSON format
+	sbJSON := `{
+		"outbounds": [
+			{"type":"selector","tag":"proxy"},
+			{"type":"vless","tag":"NL SingBox","server":"nl.example.com","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111","flow":"xtls-rprx-vision","tls":{"enabled":true,"server_name":"google.com","utls":{"fingerprint":"chrome"},"reality":{"enabled":true,"public_key":"PBK","short_id":"01"}}},
+			{"type":"hysteria2","tag":"FI Hy2","server":"fi.example.com","server_port":443,"password":"secret","tls":{"enabled":true,"server_name":"fi.example.com","insecure":true}}
+		]
+	}`
+	rSB := ParseInput(sbJSON, "hw1")
+	if rSB.Type != "nodes" || len(rSB.Nodes) != 2 || rSB.Nodes[0].Protocol != "vless" || rSB.Nodes[1].Protocol != "hysteria" {
+		t.Fatalf("sing-box parse failed: %+v", rSB)
+	}
+
+	// 4. Clash YAML format
+	yamlCfg := `proxies:
+  - name: "DE Clash"
+    type: vless
+    server: de.example.com
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+    tls: true
+    servername: example.com
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: PUBKEY
+      short-id: abcd
+  - name: "US SS"
+    type: ss
+    server: us.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+`
+	rYAML := ParseInput(yamlCfg, "hw1")
+	if rYAML.Type != "nodes" || len(rYAML.Nodes) != 2 || rYAML.Nodes[0].Protocol != "vless" || rYAML.Nodes[1].Protocol != "shadowsocks" {
+		t.Fatalf("Clash YAML parse failed: %+v", rYAML)
+	}
+
+	// 5. WireGuard INI .conf format
+	wgINI := `[Interface]
+PrivateKey = PRIVKEY=
+Address = 10.0.0.2/32
+MTU = 1380
+
+[Peer]
+PublicKey = PUBKEY=
+Endpoint = 1.2.3.4:51820
+AllowedIPs = 0.0.0.0/0, ::/0
+`
+	rWG := ParseInput(wgINI, "hw1")
+	if rWG.Type != "nodes" || len(rWG.Nodes) != 1 || rWG.Nodes[0].Protocol != "wireguard" || rWG.Nodes[0].Port != 51820 {
+		t.Fatalf("WireGuard INI parse failed: %+v", rWG)
+	}
+
+	// 6. Shadowrocket base64 socks://
+	creds := base64.StdEncoding.EncodeToString([]byte("alice:bob123"))
+	sNode, err := ParseNodeURI("socks://" + creds + "@proxy.example.com:1080#FR%20Socks")
+	if err != nil {
+		t.Fatalf("base64 socks parse failed: %v", err)
+	}
+	var sOb map[string]any
+	_ = json.Unmarshal(sNode.OutboundJSON, &sOb)
+	srv := sOb["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	uObj := srv["users"].([]any)[0].(map[string]any)
+	if uObj["user"] != "alice" || uObj["pass"] != "bob123" {
+		t.Fatalf("expected decoded socks credentials, got %+v", uObj)
+	}
+
+	// 7. WireGuard with base64 reserved bytes
+	wgResB64 := base64.StdEncoding.EncodeToString([]byte{1, 2, 3})
+	wg2, err := ParseNodeURI("wireguard://PRIV@1.2.3.4:51820?publickey=PUB&reserved=" + wgResB64 + "#DE")
+	if err != nil {
+		t.Fatalf("wireguard base64 reserved failed: %v", err)
+	}
+	var wgOb map[string]any
+	_ = json.Unmarshal(wg2.OutboundJSON, &wgOb)
+	resArr := wgOb["settings"].(map[string]any)["reserved"].([]any)
+	if len(resArr) != 3 || int(resArr[0].(float64)) != 1 || int(resArr[2].(float64)) != 3 {
+		t.Fatalf("unexpected reserved bytes: %+v", resArr)
+	}
+}

@@ -377,6 +377,10 @@ class _MainShellState extends ConsumerState<_MainShell>
     if (bg != _inBackground && mounted) {
       setState(() => _inBackground = bg);
     }
+    if (state == AppLifecycleState.resumed) {
+      unawaited(ref.read(settingsProvider.notifier).load());
+      unawaited(ref.read(vpnControllerProvider).syncStatusFromBackend());
+    }
   }
 
   @override

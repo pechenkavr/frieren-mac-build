@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
-
 import '../../app/l10n/app_strings.dart';
 import '../../app/providers.dart';
 import '../../app/theme/frieren_theme.dart';
@@ -278,24 +276,6 @@ class SettingsScreen extends ConsumerWidget {
                 ),
                 ListTile(
                   dense: true,
-                  title: Text(sStr.checkXrayUpdate),
-                  subtitle: Consumer(
-                    builder: (_, r, __) {
-                      final info = r.watch(coreVersionProvider).valueOrNull;
-                      final ver = (info?.xrayVersion.isNotEmpty ?? false)
-                          ? 'Xray-core v${info!.xrayVersion}'
-                          : 'Xray-core';
-                      return Text(
-                        ver,
-                        style: TextStyle(fontSize: 11, color: tokens.mutedText),
-                      );
-                    },
-                  ),
-                  trailing: const Icon(Icons.system_update_alt_rounded, size: 18),
-                  onTap: () => _handleXrayUpdateCheck(context, ref, sStr),
-                ),
-                ListTile(
-                  dense: true,
                   title: Text(sStr.resetSettings,
                       style: TextStyle(color: tokens.mimicCrimson)),
                   onTap: () async {
@@ -365,56 +345,6 @@ class SettingsScreen extends ConsumerWidget {
         );
       },
     );
-  }
-
-  Future<void> _handleXrayUpdateCheck(
-    BuildContext context,
-    WidgetRef ref,
-    AppStrings sStr,
-  ) async {
-    try {
-      final res = await ref.read(vpnControllerProvider).checkXrayUpdate();
-      if (!context.mounted) return;
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(sStr.xrayCoreTitle),
-          content: Text(
-            res.updateAvailable
-                ? (sStr.isEn
-                    ? 'A newer Xray-core version is available: ${res.latestVersion} (current: ${res.currentVersion}).'
-                    : 'Доступна новая версия Xray-core: ${res.latestVersion} (установлена: ${res.currentVersion}).')
-                : (sStr.isEn
-                    ? 'Xray-core is up to date (${res.currentVersion}).'
-                    : 'Установлена актуальная версия Xray-core (${res.currentVersion}).'),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                launchUrl(Uri.parse(res.releaseUrl),
-                    mode: LaunchMode.externalApplication);
-              },
-              child: Text(sStr.isEn ? 'Releases' : 'Релиз на GitHub'),
-            ),
-            if (res.updateAvailable && res.canAutoUpdate)
-              FilledButton(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  ref
-                      .read(vpnControllerProvider)
-                      .runXrayCoreUpdate(targetVersion: 'latest');
-                },
-                child: Text(sStr.isEn ? 'Update now' : 'Обновить сейчас'),
-              ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(sStr.isEn ? 'Close' : 'Закрыть'),
-            ),
-          ],
-        ),
-      );
-    } catch (_) {}
   }
 
   Future<void> _editPortsDialog(

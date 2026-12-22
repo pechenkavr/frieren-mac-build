@@ -143,7 +143,7 @@ func FetchWithClientAndProgress(ctx context.Context, client *http.Client, req ty
 		}
 	}
 
-	trimmed := strings.TrimSpace(body)
+	trimmed := strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF"))
 	var nodes []types.ParsedNode
 	var fullJSON json.RawMessage
 
@@ -153,6 +153,10 @@ func FetchWithClientAndProgress(ctx context.Context, client *http.Client, req ty
 			meta.IsJSONRestricted = true
 			fullJSON = json.RawMessage(trimmed)
 		}
+	} else if wgNodes := parser.ParseWireGuardINI(trimmed); len(wgNodes) > 0 {
+		nodes = wgNodes
+	} else if clashNodes := parser.ParseClashYAML(trimmed); len(clashNodes) > 0 {
+		nodes = clashNodes
 	} else {
 		nodes = parser.ParseNodeList(trimmed)
 	}
@@ -217,6 +221,11 @@ func extractHTTPHeaders(h http.Header, out map[string]string) {
 
 func buildMeta(params map[string]string, subURL string) types.SubscriptionMeta {
 	title := decodeMaybeBase64(params["profile-title"])
+	if title == "" {
+		if cd := params["content-disposition"]; cd != "" {
+			title = extractFilenameFromContentDisposition(cd)
+		}
+	}
 	if title == "" {
 		if u, err := url.Parse(subURL); err == nil && u.Host != "" {
 			title = u.Host
@@ -316,6 +325,9 @@ func parseRoutingValue(raw string) *types.HappRoutingProfile {
 	if raw == "" {
 		return nil
 	}
+	if unesc, err := url.QueryUnescape(raw); err == nil && strings.Contains(raw, "%") {
+		raw = strings.TrimSpace(unesc)
+	}
 	lower := strings.ToLower(raw)
 	for _, prefix := range []string{
 		"happ://routing/onadd/",
@@ -369,6 +381,28 @@ func decodeMaybeBase64(raw string) string {
 func isTrue(v string) bool {
 	v = strings.ToLower(strings.TrimSpace(v))
 	return v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+func extractFilenameFromContentDisposition(cd string) string {
+	for _, part := range strings.Split(cd, ";") {
+		p := strings.TrimSpace(part)
+		lower := strings.ToLower(p)
+		if strings.HasPrefix(lower, "filename*=") {
+			val := strings.TrimSpace(p[len("filename*="):])
+			if idx := strings.Index(val, "''"); idx != -1 {
+				val = val[idx+2:]
+			}
+			if unesc, err := url.PathUnescape(strings.Trim(val, `"`)); err == nil && unesc != "" {
+				return unesc
+			}
+		} else if strings.HasPrefix(lower, "filename=") {
+			val := strings.Trim(strings.TrimSpace(p[len("filename="):]), `"`)
+			if val != "" {
+				return val
+			}
+		}
+	}
+	return ""
 }
 
 func nonEmpty(v, def string) string {

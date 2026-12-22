@@ -471,12 +471,13 @@ void main() {
     expect(find.text(FrierenAppMeta.appVersionDisplay), findsOneWidget);
     expect(find.text('frieren-hwid-test-01'), findsOneWidget);
     expect(find.text('https://download.frieren.lol'), findsOneWidget);
+    expect(find.text('https://site.frieren.lol'), findsOneWidget);
     expect(find.text('Third-Party Licenses'), findsOneWidget);
     expect(find.text('Показать'), findsOneWidget);
-    expect(find.text('У вас установлена последняя версия'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('Проверить обновления'));
+    await tester.drag(find.byType(ListView), const Offset(0, -500));
     await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('У вас установлена последняя версия'), findsOneWidget);
     await tester.tap(find.text('Проверить обновления'));
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('Проверка обновлений...'), findsOneWidget);
