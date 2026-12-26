@@ -9,7 +9,7 @@ on:
       version:
         description: "Release version (e.g. 1.0.41 or 1.0.41-beta)"
         required: true
-        default: "1.0.41"
+        default: "1.0.42"
       build_number:
         description: "Numeric build number"
         required: true

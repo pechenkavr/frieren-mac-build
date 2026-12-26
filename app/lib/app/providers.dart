@@ -518,6 +518,17 @@ class VpnController {
         }
       }
 
+      final subModel = await _db.getSubscriptionById(node.subscriptionId);
+      dynamic decodedFullXray;
+      if (subModel != null &&
+          subModel.isJsonRestricted &&
+          subModel.fullXrayJson != null &&
+          subModel.fullXrayJson!.trim().isNotEmpty) {
+        try {
+          decodedFullXray = jsonDecode(subModel.fullXrayJson!);
+        } catch (_) {}
+      }
+
       final startReq = <String, dynamic>{
         'node_id': node.id,
         'server_name': formatServerDisplayName(node.name),
@@ -531,6 +542,7 @@ class VpnController {
           'ipv6_addr': 'fdfe:dcba:9876::1/126',
         },
         'outbound_json': node.decodedOutbound,
+        if (decodedFullXray != null) 'full_xray_json': decodedFullXray,
         'routing': {
           'name': profile.name,
           'global_proxy': profile.globalProxy,
@@ -665,6 +677,11 @@ class VpnController {
     try {
       final settings = await _db.getSettings();
       final osName = currentOsDisplayName();
+      final rawModel = Platform.localHostname.trim();
+      final deviceModel =
+          (rawModel.isEmpty || rawModel.toLowerCase() == 'localhost')
+              ? osName
+              : rawModel;
       final res = await _backend.fetchSubscription(
         url: url,
         sendHwid: forceHwid || settings.sendHwidDefault,
@@ -672,7 +689,7 @@ class VpnController {
           'x-hwid': settings.hwid,
           'x-device-os': osName,
           'x-ver-os': Platform.operatingSystemVersion,
-          'x-device-model': Platform.localHostname,
+          'x-device-model': deviceModel,
           'user_agent': customUserAgent ?? 'FrierenVPN/1.0.0 ($osName)',
         },
       );
@@ -697,6 +714,38 @@ class VpnController {
       final meta = res['meta'] as Map<String, dynamic>? ?? {};
       final nodes = res['nodes'] as List<dynamic>? ?? [];
       final routing = res['routing_profile'] as Map<String, dynamic>?;
+      if (existingSubId == null) {
+        final frag = meta['fragment'] as Map<String, dynamic>?;
+        if (frag != null && frag['enabled'] == true) {
+          await _ref.read(settingsProvider.notifier).update({
+            'fragment_enabled': 1,
+            if ((frag['packets'] as String?)?.isNotEmpty == true)
+              'fragment_packets': frag['packets'],
+            if ((frag['length'] as String?)?.isNotEmpty == true)
+              'fragment_length': frag['length'],
+            if ((frag['interval'] as String?)?.isNotEmpty == true)
+              'fragment_interval': frag['interval'],
+          });
+        }
+        if (Platform.isAndroid) {
+          final pa = meta['per_app'] as Map<String, dynamic>?;
+          final paMode = (pa?['mode'] as String?)?.toLowerCase();
+          if (pa != null &&
+              (paMode == 'off' || paMode == 'allow' || paMode == 'bypass')) {
+            await _ref.read(settingsProvider.notifier).update({'per_app_mode': paMode});
+            final ids = (pa['identifiers'] as List<dynamic>? ?? []).cast<String>();
+            for (final id in ids) {
+              await _db.togglePerAppRule(
+                platform: currentPlatformKey(),
+                mode: paMode!,
+                identifier: id,
+                appName: id,
+                enabled: true,
+              );
+            }
+          }
+        }
+      }
       final geositeUrl = routing?['Geositeurl'] as String?;
       final geoipUrl = routing?['Geoipurl'] as String?;
 

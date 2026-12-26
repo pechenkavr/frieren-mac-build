@@ -31,9 +31,28 @@ class SettingsScreen extends ConsumerWidget {
       loading: () => const Center(child: CircularProgressIndicator()),
       error: (e, _) => Center(child: Text('Ошибка настроек: $e')),
       data: (s) {
-        Future<void> patch(Map<String, Object?> values) async {
+        Future<void> patch(
+          Map<String, Object?> values, {
+          bool requiresReconnect = false,
+        }) async {
           try {
             await ref.read(settingsProvider.notifier).update(values);
+            if (requiresReconnect && context.mounted) {
+              final st = ref.read(vpnStatusProvider).valueOrNull?.state;
+              if (st == VpnConnectionState.connected ||
+                  st == VpnConnectionState.connecting) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    duration: const Duration(seconds: 2),
+                    content: Text(
+                      sStr.isEn
+                          ? 'Reconnect VPN to apply this setting'
+                          : 'Переподключите VPN, чтобы применить настройку',
+                    ),
+                  ),
+                );
+              }
+            }
           } catch (e) {
             if (context.mounted) {
               ScaffoldMessenger.of(context).showSnackBar(
@@ -102,19 +121,21 @@ class SettingsScreen extends ConsumerWidget {
                     onPressed: () => _editFragmentDialog(context, s, patch, sStr),
                   ),
                   value: s.fragmentEnabled,
-                  onChanged: (v) => patch({'fragment_enabled': v ? 1 : 0}),
+                  onChanged: (v) =>
+                      patch({'fragment_enabled': v ? 1 : 0}, requiresReconnect: true),
                 ),
                 SwitchListTile(
                   dense: true,
                   title: Text(sStr.enableMux),
                   subtitle: Text(
                     sStr.isEn
-                        ? 'Disabled automatically for XTLS Vision'
-                        : 'Автоматически отключается для XTLS Vision',
+                        ? 'Disabled automatically for Vision, UDP & XHTTP'
+                        : 'Отключается для Vision, UDP и XHTTP',
                     style: TextStyle(fontSize: 11, color: tokens.mutedText),
                   ),
                   value: s.muxEnabled,
-                  onChanged: (v) => patch({'mux_enabled': v ? 1 : 0}),
+                  onChanged: (v) =>
+                      patch({'mux_enabled': v ? 1 : 0}, requiresReconnect: true),
                 ),
                 _DropdownRow<String>(
                   title: sStr.preferredIpType,
@@ -122,13 +143,15 @@ class SettingsScreen extends ConsumerWidget {
                       ? s.ipv6Mode
                       : 'prefer_v4',
                   items: [
-                    const DropdownMenuItem(value: 'prefer_v4', child: Text('IPv4')),
+                    DropdownMenuItem(
+                        value: 'prefer_v4',
+                        child: Text(sStr.isEn ? 'IPv4 → IPv6' : 'IPv4 → IPv6 (авто)')),
                     DropdownMenuItem(
                         value: 'disable',
                         child: Text(sStr.isEn ? 'IPv4 Only' : 'Только IPv4')),
                     const DropdownMenuItem(value: 'enable', child: Text('IPv4 + IPv6')),
                   ],
-                  onChanged: (v) => patch({'ipv6_mode': v}),
+                  onChanged: (v) => patch({'ipv6_mode': v}, requiresReconnect: true),
                 ),
                 ListTile(
                   dense: true,
@@ -153,7 +176,7 @@ class SettingsScreen extends ConsumerWidget {
               children: [
                 _DropdownRow<String>(
                   title: sStr.pingType,
-                  value: const ['proxy_get', 'proxy_head', 'tcp', 'icmp']
+                  value: const ['proxy_get', 'proxy_head', 'tcp']
                           .contains(s.pingType)
                       ? s.pingType
                       : 'proxy_get',
@@ -161,7 +184,6 @@ class SettingsScreen extends ConsumerWidget {
                     DropdownMenuItem(value: 'proxy_get', child: Text('Via Proxy (GET)')),
                     DropdownMenuItem(value: 'proxy_head', child: Text('Via Proxy (HEAD)')),
                     DropdownMenuItem(value: 'tcp', child: Text('TCP')),
-                    DropdownMenuItem(value: 'icmp', child: Text('ICMP')),
                   ],
                   onChanged: (v) => patch({'ping_type': v}),
                 ),
@@ -187,20 +209,27 @@ class SettingsScreen extends ConsumerWidget {
                 SwitchListTile(
                   dense: true,
                   title: const Text('FakeDNS'),
+                  subtitle: Text(
+                    sStr.isEn ? 'TUN mode only' : 'Только режим TUN',
+                    style: TextStyle(fontSize: 11, color: tokens.mutedText),
+                  ),
                   value: s.fakeDnsEnabled,
-                  onChanged: (v) => patch({'fake_dns_enabled': v ? 1 : 0}),
+                  onChanged: (v) =>
+                      patch({'fake_dns_enabled': v ? 1 : 0}, requiresReconnect: true),
                 ),
                 SwitchListTile(
                   dense: true,
                   title: Text(sStr.sniffingLabel),
                   value: s.sniffingEnabled,
-                  onChanged: (v) => patch({'sniffing_enabled': v ? 1 : 0}),
+                  onChanged: (v) =>
+                      patch({'sniffing_enabled': v ? 1 : 0}, requiresReconnect: true),
                 ),
                 SwitchListTile(
                   dense: true,
                   title: const Text('Allow Insecure'),
                   value: s.allowInsecure,
-                  onChanged: (v) => patch({'allow_insecure': v ? 1 : 0}),
+                  onChanged: (v) =>
+                      patch({'allow_insecure': v ? 1 : 0}, requiresReconnect: true),
                 ),
                 SwitchListTile(
                   dense: true,
@@ -237,8 +266,17 @@ class SettingsScreen extends ConsumerWidget {
                 SwitchListTile(
                   dense: true,
                   title: Text(sStr.allowLan),
+                  subtitle: Text(
+                    s.lanSharing
+                        ? (sStr.isEn
+                            ? '0.0.0.0:${s.socksPort} / :${s.httpPort}'
+                            : '0.0.0.0:${s.socksPort} / :${s.httpPort}')
+                        : (sStr.isEn ? 'Localhost only' : 'Только локальный ПК'),
+                    style: TextStyle(fontSize: 11, color: tokens.mutedText),
+                  ),
                   value: s.lanSharing,
-                  onChanged: (v) => patch({'lan_sharing': v ? 1 : 0}),
+                  onChanged: (v) =>
+                      patch({'lan_sharing': v ? 1 : 0}, requiresReconnect: true),
                 ),
               ],
             ),
@@ -280,13 +318,25 @@ class SettingsScreen extends ConsumerWidget {
                       style: TextStyle(color: tokens.mimicCrimson)),
                   onTap: () async {
                     await patch({
+                      'per_app_mode': 'off',
                       'fragment_enabled': 0,
+                      'fragment_packets': 'tlshello',
+                      'fragment_length': '10-20',
+                      'fragment_interval': '10-20',
                       'mux_enabled': 0,
+                      'fake_dns_enabled': 0,
+                      'sniffing_enabled': 1,
                       'allow_insecure': 0,
+                      'ipv6_mode': 'prefer_v4',
                       'lan_sharing': 0,
                       'socks_port': 10808,
                       'http_port': 10809,
-                    });
+                      'ping_type': 'proxy_get',
+                      'ping_display': 'ms',
+                      'ping_on_launch': 0,
+                      'send_hwid_default': 1,
+                      'intercept_happ_links': 1,
+                    }, requiresReconnect: true);
                     ref.read(processBannerProvider.notifier).complete(
                           sStr.isEn
                               ? 'Tunnel settings reset'
@@ -386,8 +436,22 @@ class SettingsScreen extends ConsumerWidget {
       ),
     );
     if (ok == true) {
-      final sp = int.tryParse(socksCtrl.text.trim()) ?? s.socksPort;
-      final hp = int.tryParse(httpCtrl.text.trim()) ?? s.httpPort;
+      final sp = int.tryParse(socksCtrl.text.trim());
+      final hp = int.tryParse(httpCtrl.text.trim());
+      if (sp == null || hp == null || sp < 1 || sp > 65535 || hp < 1 || hp > 65535 || sp == hp) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                sStr.isEn
+                    ? 'Enter distinct valid ports (1–65535)'
+                    : 'Укажите разные корректные порты (1–65535)',
+              ),
+            ),
+          );
+        }
+        return;
+      }
       await patch({'socks_port': sp, 'http_port': hp});
     }
   }

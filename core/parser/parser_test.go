@@ -257,3 +257,107 @@ AllowedIPs = 0.0.0.0/0, ::/0
 		t.Fatalf("expected 1 deduplicated node, got %+v", rDup)
 	}
 }
+
+func TestPatch1042ParserEdgeCases(t *testing.T) {
+	// 1. Trojan password containing ':'
+	tr, err := ParseNodeURI("trojan://user:pass:word@tr.example.com:443?security=TLS&type=WS&path=%2Fws#DE")
+	if err != nil {
+		t.Fatalf("trojan parse failed: %v", err)
+	}
+	var trOb map[string]any
+	_ = json.Unmarshal(tr.OutboundJSON, &trOb)
+	trSrv := trOb["settings"].(map[string]any)["servers"].([]any)[0].(map[string]any)
+	if trSrv["password"] != "user:pass:word" {
+		t.Fatalf("expected full trojan password with colons, got %q", trSrv["password"])
+	}
+	trSS := trOb["streamSettings"].(map[string]any)
+	if trSS["security"] != "tls" || trSS["network"] != "ws" {
+		t.Fatalf("expected lowercased security/network, got %+v", trSS)
+	}
+
+	// 2. Uppercase VMESS:// scheme
+	vmJSON := `{"v":"2","ps":"NL","add":"1.2.3.4","port":"443","id":"11111111-1111-1111-1111-111111111111","net":"GRPC","tls":"tls","host":"grpc.example.com","path":"svc"}`
+	vm, err := ParseNodeURI("VMESS://" + base64.StdEncoding.EncodeToString([]byte(vmJSON)))
+	if err != nil {
+		t.Fatalf("uppercase VMESS parse failed: %v", err)
+	}
+	var vmOb map[string]any
+	_ = json.Unmarshal(vm.OutboundJSON, &vmOb)
+	vmSS := vmOb["streamSettings"].(map[string]any)
+	if vmSS["network"] != "grpc" || vmSS["grpcSettings"].(map[string]any)["authority"] != "grpc.example.com" {
+		t.Fatalf("unexpected vmess grpc settings: %+v", vmSS)
+	}
+
+	// 3. Raw WireGuard Base64 key with '/' and '+' + custom AllowedIPs
+	wg, err := ParseNodeURI("wg://ab/cd+ef=@1.2.3.4:51820?publickey=PUB&allowedips=10.0.0.0/8,192.168.0.0/16#WG")
+	if err != nil {
+		t.Fatalf("raw wireguard key parse failed: %v", err)
+	}
+	var wgOb map[string]any
+	_ = json.Unmarshal(wg.OutboundJSON, &wgOb)
+	wgSets := wgOb["settings"].(map[string]any)
+	if wgSets["secretKey"] != "ab/cd+ef=" {
+		t.Fatalf("expected raw secretKey preserved, got %q", wgSets["secretKey"])
+	}
+	peer := wgSets["peers"].([]any)[0].(map[string]any)
+	aips := peer["allowedIPs"].([]any)
+	if len(aips) != 2 || aips[0] != "10.0.0.0/8" || aips[1] != "192.168.0.0/16" {
+		t.Fatalf("expected custom allowedIPs, got %+v", aips)
+	}
+
+	// 4. Multi-peer WireGuard INI keeps first peer
+	wgMulti := `[Interface]
+PrivateKey = PRIV=
+Address = 10.0.0.2/32
+[Peer]
+PublicKey = FIRSTPUB=
+Endpoint = 1.1.1.1:51820
+AllowedIPs = 10.0.0.0/24
+[Peer]
+PublicKey = SECONDPUB=
+Endpoint = 2.2.2.2:51820
+`
+	wgNodes := ParseWireGuardINI(wgMulti)
+	if len(wgNodes) != 1 || wgNodes[0].Address != "1.1.1.1" {
+		t.Fatalf("expected first peer preserved, got %+v", wgNodes)
+	}
+
+	// 5. sing-box array transport.host + reality spider_x
+	sbJSON := `{"outbounds":[{"type":"vless","tag":"SB","server":"1.2.3.4","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111","tls":{"enabled":true,"server_name":"s.com","reality":{"enabled":true,"public_key":"PBK","short_id":"01","spider_x":"/sp"}},"transport":{"type":"http","host":["a.com","b.com"],"path":"/p"}}]}`
+	rSB := ParseJSONNodes(sbJSON)
+	if len(rSB) != 1 {
+		t.Fatalf("expected 1 sing-box node, got %d", len(rSB))
+	}
+	var sbOb map[string]any
+	_ = json.Unmarshal(rSB[0].OutboundJSON, &sbOb)
+	sbSS := sbOb["streamSettings"].(map[string]any)
+	if sbSS["realitySettings"].(map[string]any)["spiderX"] != "/sp" {
+		t.Fatalf("expected spiderX=/sp, got %+v", sbSS["realitySettings"])
+	}
+	if hosts := sbSS["httpSettings"].(map[string]any)["host"].([]any); len(hosts) != 2 {
+		t.Fatalf("expected 2 http hosts, got %+v", hosts)
+	}
+
+	// 6. Clash YAML lowercase host header + xhttp-opts
+	clashYAML := `proxies:
+  - name: "XHTTP Clash"
+    type: vless
+    server: 1.2.3.4
+    port: 443
+    uuid: 11111111-1111-1111-1111-111111111111
+    tls: true
+    xhttp-opts:
+      path: /xh
+      host: xh.example.com
+      mode: packet-up
+`
+	cNodes := ParseClashYAML(clashYAML)
+	if len(cNodes) != 1 {
+		t.Fatalf("expected 1 clash xhttp node, got %d", len(cNodes))
+	}
+	var cOb map[string]any
+	_ = json.Unmarshal(cNodes[0].OutboundJSON, &cOb)
+	if xh := cOb["streamSettings"].(map[string]any)["xhttpSettings"].(map[string]any); xh["mode"] != "packet-up" || xh["host"] != "xh.example.com" {
+		t.Fatalf("unexpected clash xhttpSettings: %+v", xh)
+	}
+}

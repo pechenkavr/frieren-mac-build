@@ -473,6 +473,9 @@ func buildStreamFromSingBox(obMap map[string]any, defaultHost string) map[string
 					q.Set("security", "reality")
 					q.Set("pbk", stringFromAny(realityMap["public_key"], ""))
 					q.Set("sid", stringFromAny(realityMap["short_id"], ""))
+					if spx := stringFromAny(realityMap["spider_x"], ""); spx != "" {
+						q.Set("spx", spx)
+					}
 				}
 			}
 			if q.Get("security") == "" {
@@ -505,13 +508,23 @@ func buildStreamFromSingBox(obMap map[string]any, defaultHost string) map[string
 		if path := stringFromAny(trMap["path"], ""); path != "" {
 			q.Set("path", path)
 		}
-		if sn := stringFromAny(trMap["service_name"], ""); sn != "" {
+		if sn := nonEmpty(stringFromAny(trMap["service_name"], ""), stringFromAny(trMap["serviceName"], "")); sn != "" {
 			q.Set("serviceName", sn)
 		}
 		if h := stringFromAny(trMap["host"], ""); h != "" {
 			q.Set("host", h)
+		} else if hArr, ok := trMap["host"].([]any); ok && len(hArr) > 0 {
+			var hosts []string
+			for _, it := range hArr {
+				if s := strings.TrimSpace(fmt.Sprint(it)); s != "" {
+					hosts = append(hosts, s)
+				}
+			}
+			if len(hosts) > 0 {
+				q.Set("host", strings.Join(hosts, ","))
+			}
 		} else if hdrs, ok := trMap["headers"].(map[string]any); ok {
-			if h := stringFromAny(hdrs["Host"], ""); h != "" {
+			if h := nonEmpty(stringFromAny(hdrs["Host"], ""), stringFromAny(hdrs["host"], "")); h != "" {
 				q.Set("host", h)
 			}
 		}
@@ -526,13 +539,18 @@ func ParseWireGuardINI(raw string) []types.ParsedNode {
 		return nil
 	}
 	var section, privKey, addr, mtu, pubKey, psk, endpoint, allowedIPs string
+	peerLocked := false
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue
 		}
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+			nextSec := strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+			if section == "peer" && pubKey != "" && endpoint != "" {
+				peerLocked = true
+			}
+			section = nextSec
 			continue
 		}
 		kv := strings.SplitN(line, "=", 2)
@@ -552,6 +570,9 @@ func ParseWireGuardINI(raw string) []types.ParsedNode {
 				mtu = v
 			}
 		case "peer":
+			if peerLocked {
+				continue
+			}
 			switch k {
 			case "publickey":
 				pubKey = v
@@ -639,12 +660,15 @@ func ParseClashYAML(raw string) []types.ParsedNode {
 			q.Set("security", "reality")
 			q.Set("pbk", stringFromAny(ro["public-key"], ""))
 			q.Set("sid", stringFromAny(ro["short-id"], ""))
+			if spx := stringFromAny(ro["spider-x"], ""); spx != "" {
+				q.Set("spx", spx)
+			}
 		}
 		if ws, ok := m["ws-opts"].(map[string]any); ok {
 			q.Set("type", "ws")
 			q.Set("path", stringFromAny(ws["path"], "/"))
 			if hdrs, ok := ws["headers"].(map[string]any); ok {
-				if h := stringFromAny(hdrs["Host"], ""); h != "" {
+				if h := nonEmpty(stringFromAny(hdrs["Host"], ""), stringFromAny(hdrs["host"], "")); h != "" {
 					q.Set("host", h)
 				}
 			}
@@ -653,11 +677,60 @@ func ParseClashYAML(raw string) []types.ParsedNode {
 			q.Set("type", "grpc")
 			q.Set("serviceName", stringFromAny(grpc["grpc-service-name"], ""))
 		}
+		if h2, ok := m["h2-opts"].(map[string]any); ok {
+			q.Set("type", "http")
+			if p := stringFromAny(h2["path"], ""); p != "" {
+				q.Set("path", p)
+			}
+			if hArr, ok := h2["host"].([]any); ok && len(hArr) > 0 {
+				var hosts []string
+				for _, it := range hArr {
+					if s := strings.TrimSpace(fmt.Sprint(it)); s != "" {
+						hosts = append(hosts, s)
+					}
+				}
+				if len(hosts) > 0 {
+					q.Set("host", strings.Join(hosts, ","))
+				}
+			}
+		}
+		if httpOpts, ok := m["http-opts"].(map[string]any); ok {
+			q.Set("type", "http")
+			if pArr, ok := httpOpts["path"].([]any); ok && len(pArr) > 0 {
+				q.Set("path", fmt.Sprint(pArr[0]))
+			} else if p := stringFromAny(httpOpts["path"], ""); p != "" {
+				q.Set("path", p)
+			}
+			if hdrs, ok := httpOpts["headers"].(map[string]any); ok {
+				if hArr, ok := hdrs["Host"].([]any); ok && len(hArr) > 0 {
+					q.Set("host", fmt.Sprint(hArr[0]))
+				} else if h := nonEmpty(stringFromAny(hdrs["Host"], ""), stringFromAny(hdrs["host"], "")); h != "" {
+					q.Set("host", h)
+				}
+			}
+		}
+		if huOpts, ok := m["httpupgrade-opts"].(map[string]any); ok {
+			q.Set("type", "httpupgrade")
+			q.Set("path", stringFromAny(huOpts["path"], "/"))
+			if h := stringFromAny(huOpts["host"], ""); h != "" {
+				q.Set("host", h)
+			}
+		}
+		if xhOpts, ok := m["xhttp-opts"].(map[string]any); ok {
+			q.Set("type", "xhttp")
+			q.Set("path", stringFromAny(xhOpts["path"], "/"))
+			if h := stringFromAny(xhOpts["host"], ""); h != "" {
+				q.Set("host", h)
+			}
+			if mode := stringFromAny(xhOpts["mode"], ""); mode != "" {
+				q.Set("mode", mode)
+			}
+		}
 
 		var uri string
 		switch typ {
 		case "vless":
-			q.Set("encryption", "none")
+			q.Set("encryption", nonEmpty(stringFromAny(m["encryption"], ""), "none"))
 			if flow := stringFromAny(m["flow"], ""); flow != "" {
 				q.Set("flow", flow)
 			}
@@ -745,14 +818,24 @@ func normalizeYAMLMap(in map[any]any) map[string]any {
 	out := make(map[string]any, len(in))
 	for k, v := range in {
 		ks := fmt.Sprint(k)
-		switch x := v.(type) {
-		case map[any]any:
-			out[ks] = normalizeYAMLMap(x)
-		default:
-			out[ks] = v
-		}
+		out[ks] = normalizeYAMLValue(v)
 	}
 	return out
+}
+
+func normalizeYAMLValue(v any) any {
+	switch x := v.(type) {
+	case map[any]any:
+		return normalizeYAMLMap(x)
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = normalizeYAMLValue(item)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // ParseNodeURI parses a single vless/vmess/trojan/ss/hy2/socks/wireguard URI into an Xray outbound.
@@ -834,7 +917,21 @@ func parseTrojan(raw string) (types.ParsedNode, error) {
 	if err != nil {
 		return types.ParsedNode{}, err
 	}
-	password := u.User.Username()
+	password := ""
+	if u.User != nil {
+		if pass, ok := u.User.Password(); ok {
+			password = u.User.Username() + ":" + pass
+		} else {
+			password = u.User.Username()
+		}
+		if rawAuth := u.User.String(); strings.Contains(rawAuth, ":") {
+			if unesc, err := url.PathUnescape(rawAuth); err == nil {
+				password = unesc
+			}
+		} else if unesc, err := url.PathUnescape(password); err == nil {
+			password = unesc
+		}
+	}
 	host := u.Hostname()
 	if host == "" {
 		return types.ParsedNode{}, fmt.Errorf("missing trojan host")
@@ -876,7 +973,10 @@ func parseTrojan(raw string) (types.ParsedNode, error) {
 }
 
 func parseVMess(raw string) (types.ParsedNode, error) {
-	payload := strings.TrimPrefix(raw, "vmess://")
+	payload := raw
+	if len(raw) >= len("vmess://") && strings.EqualFold(raw[:len("vmess://")], "vmess://") {
+		payload = raw[len("vmess://"):]
+	}
 	if strings.Contains(payload, "@") {
 		// Fallback URL-style vmess://uuid@host:port?...
 		u, err := url.Parse(raw)
@@ -949,8 +1049,13 @@ func parseVMess(raw string) (types.ParsedNode, error) {
 	} else if vc, ok := cfg["verify_cert"].(bool); ok && !vc {
 		q.Set("allowInsecure", "1")
 	}
-	if strings.EqualFold(q.Get("type"), "grpc") && q.Get("serviceName") == "" {
-		q.Set("serviceName", q.Get("path"))
+	if strings.EqualFold(q.Get("type"), "grpc") {
+		if q.Get("serviceName") == "" {
+			q.Set("serviceName", q.Get("path"))
+		}
+		if q.Get("authority") == "" && q.Get("host") != "" {
+			q.Set("authority", q.Get("host"))
+		}
 	}
 	if tlsVal := strings.ToLower(q.Get("security")); isTruthyParam(tlsVal) {
 		q.Set("security", "tls")
@@ -1266,8 +1371,27 @@ func extractPortRangeBeforeParse(raw string) (string, string) {
 	return rebuilt, portSpec
 }
 
+func sanitizeWireGuardURIKey(raw string) string {
+	schemeIdx := strings.Index(raw, "://")
+	if schemeIdx == -1 {
+		return raw
+	}
+	rest := raw[schemeIdx+3:]
+	atIdx := strings.LastIndex(rest, "@")
+	if atIdx == -1 {
+		return raw
+	}
+	// Only touch userinfo if '/' or '+' appears before '@' (raw Base64 private key).
+	user := rest[:atIdx]
+	if !strings.ContainsAny(user, "/+") {
+		return raw
+	}
+	encoded := strings.NewReplacer("/", "%2F", "+", "%2B").Replace(user)
+	return raw[:schemeIdx+3] + encoded + rest[atIdx:]
+}
+
 func parseWireGuard(raw string) (types.ParsedNode, error) {
-	u, err := url.Parse(raw)
+	u, err := url.Parse(sanitizeWireGuardURIKey(raw))
 	if err != nil {
 		return types.ParsedNode{}, err
 	}
@@ -1294,13 +1418,22 @@ func parseWireGuard(raw string) (types.ParsedNode, error) {
 		}
 	}
 	mtu := intFromAny(q.Get("mtu"), 1420)
+	allowedIPs := []string{"0.0.0.0/0", "::/0"}
+	if aipRaw := strings.TrimSpace(nonEmpty(q.Get("allowedips"), q.Get("allowedIPs"))); aipRaw != "" {
+		var parsed []string
+		for _, item := range strings.Split(aipRaw, ",") {
+			if t := strings.TrimSpace(item); t != "" {
+				parsed = append(parsed, t)
+			}
+		}
+		if len(parsed) > 0 {
+			allowedIPs = parsed
+		}
+	}
 	peer := map[string]any{
-		"publicKey": pubKey,
-		"endpoint":  netJoinHostPort(host, port),
-		"allowedIPs": []string{
-			"0.0.0.0/0",
-			"::/0",
-		},
+		"publicKey":  pubKey,
+		"endpoint":   netJoinHostPort(host, port),
+		"allowedIPs": allowedIPs,
 	}
 	if psk := nonEmpty(q.Get("presharedkey"), q.Get("psk")); psk != "" {
 		peer["preSharedKey"] = psk
@@ -1346,8 +1479,8 @@ func netJoinHostPort(host string, port int) string {
 }
 
 func buildStreamSettings(q url.Values, defaultHost string) map[string]any {
-	network := nonEmpty(q.Get("type"), "tcp")
-	security := nonEmpty(q.Get("security"), "none")
+	network := strings.ToLower(strings.TrimSpace(nonEmpty(q.Get("type"), "tcp")))
+	security := strings.ToLower(strings.TrimSpace(nonEmpty(q.Get("security"), "none")))
 
 	ss := map[string]any{
 		"network":  network,
@@ -1663,7 +1796,7 @@ func intFromAny(v any, def int) int {
 	case int:
 		return x
 	case string:
-		if p, err := strconv.Atoi(x); err == nil {
+		if p, err := strconv.Atoi(strings.TrimSpace(x)); err == nil {
 			return p
 		}
 	}

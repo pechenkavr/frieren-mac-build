@@ -1,6 +1,11 @@
 package types
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // VpnState represents the lifecycle state of the VPN tunnel.
 type VpnState string
@@ -174,6 +179,100 @@ type HappRoutingProfile struct {
 	GeoIPURL          string            `json:"Geoipurl"`
 	GeoSiteURL        string            `json:"Geositeurl"`
 	FakeDNS           string            `json:"FakeDNS"`
+}
+
+// UnmarshalJSON accepts boolean/numeric GlobalProxy & FakeDNS and array-valued DnsHosts
+// so provider routing profiles never fail silently on valid JSON variations.
+func (p *HappRoutingProfile) UnmarshalJSON(data []byte) error {
+	type rawProfile struct {
+		Name              string         `json:"Name"`
+		GlobalProxy       any            `json:"GlobalProxy"`
+		RouteOrder        string         `json:"RouteOrder"`
+		DirectSites       []string       `json:"DirectSites"`
+		DirectIP          []string       `json:"DirectIp"`
+		ProxySites        []string       `json:"ProxySites"`
+		ProxyIP           []string       `json:"ProxyIp"`
+		BlockSites        []string       `json:"BlockSites"`
+		BlockIP           []string       `json:"BlockIp"`
+		RemoteDNSType     string         `json:"RemoteDNSType"`
+		RemoteDNSDomain   string         `json:"RemoteDNSDomain"`
+		RemoteDNSIP       string         `json:"RemoteDNSIP"`
+		DomesticDNSType   string         `json:"DomesticDNSType"`
+		DomesticDNSDomain string         `json:"DomesticDNSDomain"`
+		DomesticDNSIP     string         `json:"DomesticDNSIP"`
+		DnsHosts          map[string]any `json:"DnsHosts"`
+		DomainStrategy    string         `json:"DomainStrategy"`
+		GeoIPURL          string         `json:"Geoipurl"`
+		GeoSiteURL        string         `json:"Geositeurl"`
+		FakeDNS           any            `json:"FakeDNS"`
+	}
+	var rp rawProfile
+	if err := json.Unmarshal(data, &rp); err != nil {
+		return err
+	}
+	anyToBoolStr := func(v any) string {
+		switch x := v.(type) {
+		case string:
+			return strings.TrimSpace(x)
+		case bool:
+			return strconv.FormatBool(x)
+		case float64:
+			if x != 0 {
+				return "true"
+			}
+			return "false"
+		default:
+			return ""
+		}
+	}
+	hosts := map[string]string{}
+	for k, v := range rp.DnsHosts {
+		switch x := v.(type) {
+		case string:
+			if strings.TrimSpace(x) != "" {
+				hosts[k] = strings.TrimSpace(x)
+			}
+		case []any:
+			var parts []string
+			for _, it := range x {
+				if s := strings.TrimSpace(fmt.Sprint(it)); s != "" {
+					parts = append(parts, s)
+				}
+			}
+			if len(parts) > 0 {
+				hosts[k] = strings.Join(parts, ",")
+			}
+		case nil:
+		default:
+			hosts[k] = fmt.Sprint(x)
+		}
+	}
+	if len(hosts) == 0 {
+		hosts = nil
+	}
+	*p = HappRoutingProfile{
+		Name:              rp.Name,
+		GlobalProxy:       anyToBoolStr(rp.GlobalProxy),
+		RouteOrder:        rp.RouteOrder,
+		DirectSites:       rp.DirectSites,
+		DirectIP:          rp.DirectIP,
+		ProxySites:        rp.ProxySites,
+		ProxyIP:           rp.ProxyIP,
+		BlockSites:        rp.BlockSites,
+		BlockIP:           rp.BlockIP,
+		RemoteDNSType:     rp.RemoteDNSType,
+		RemoteDNSDomain:   rp.RemoteDNSDomain,
+		RemoteDNSIP:       rp.RemoteDNSIP,
+		DomesticDNSType:   rp.DomesticDNSType,
+		DomesticDNSDomain: rp.DomesticDNSDomain,
+		DomesticDNSIP:     rp.DomesticDNSIP,
+		DnsHosts:          hosts,
+		DomainStrategy:    rp.DomainStrategy,
+		GeoIPURL:          rp.GeoIPURL,
+		GeoSiteURL:        rp.GeoSiteURL,
+		FakeDNS:           anyToBoolStr(rp.FakeDNS),
+	}
+	return nil
 }
 
 // UserInfo represents parsed Subscription-Userinfo metrics.

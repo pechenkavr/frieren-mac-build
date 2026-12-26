@@ -214,7 +214,7 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
 
   void _listenDeepLinks() {
     final appLinks = AppLinks();
-    _linkSub = appLinks.uriLinkStream.listen((uri) async {
+    Future<void> handleUri(Uri uri) async {
       final raw = uri.toString();
       final settings = ref.read(settingsProvider).valueOrNull;
       if (raw.toLowerCase().startsWith('happ://') &&
@@ -224,6 +224,15 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
       try {
         await ref.read(vpnControllerProvider).importRawInput(raw);
       } catch (_) {}
+    }
+
+    unawaited(
+      appLinks.getInitialLink().then((uri) {
+        if (uri != null) return handleUri(uri);
+      }).catchError((_) {}),
+    );
+    _linkSub = appLinks.uriLinkStream.listen((uri) {
+      unawaited(handleUri(uri));
     });
   }
 

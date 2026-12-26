@@ -265,6 +265,13 @@ class AppDatabase {
     return rows.map(SubscriptionModel.fromRow).toList();
   }
 
+  Future<SubscriptionModel?> getSubscriptionById(int id) async {
+    final d = await db;
+    final rows = await d.query('subscriptions', where: 'id = ?', whereArgs: [id], limit: 1);
+    if (rows.isEmpty) return null;
+    return SubscriptionModel.fromRow(rows.first);
+  }
+
   Future<List<ServerNodeModel>> getNodesForSubscription(int subId) async {
     final d = await db;
     final rows = await d.query(
@@ -481,6 +488,9 @@ class AppDatabase {
             subscriptionId: subId,
             isLocked: meta['is_json_restricted'] == true,
             autoActivate: true);
+      } else if (existingSubId != null) {
+        // Remove stale subscription-scoped routing when header is removed or Routing-Enable: 0.
+        await txn.delete('routing_profiles', where: 'subscription_id = ?', whereArgs: [subId]);
       }
 
       return subId;

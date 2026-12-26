@@ -119,3 +119,91 @@ func TestFetchClashYAMLAndContentDisposition(t *testing.T) {
 		t.Fatalf("expected 1 Clash vless node, got %+v", res.Nodes)
 	}
 }
+
+func TestPatch1042SubscriptionEdgeCases(t *testing.T) {
+	// 1. Routing-Enable: 0 suppresses Routing header
+	clientDisabled := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			h := make(http.Header)
+			h.Set("Routing-Enable", "0")
+			h.Set("Routing", `{"Name":"Ignored","GlobalProxy":true}`)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     h,
+				Body:       io.NopCloser(strings.NewReader("vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443#NL")),
+			}, nil
+		}),
+	}
+	res1, err := FetchWithClient(context.Background(), clientDisabled, types.FetchSubscriptionRequest{URL: "https://example.com/sub"})
+	if err != nil || res1.RoutingProfile != nil {
+		t.Fatalf("expected Routing-Enable: 0 to skip routing profile, got err=%v rp=%+v", err, res1.RoutingProfile)
+	}
+
+	// 2. Boolean GlobalProxy/FakeDNS and array DnsHosts in Routing + '+' preserved in base64
+	routingJSON := `{"Name":"BoolAndArr","GlobalProxy":false,"FakeDNS":true,"DnsHosts":{"example.com":["1.1.1.1","1.0.0.1"]}}`
+	b64Routing := base64.StdEncoding.EncodeToString([]byte(routingJSON))
+	clientBool := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			h := make(http.Header)
+			h.Set("Routing", "happ://routing/onadd/"+b64Routing+"%20")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     h,
+				Body:       io.NopCloser(strings.NewReader("vless://11111111-1111-1111-1111-111111111111@1.2.3.4:443#DE")),
+			}, nil
+		}),
+	}
+	res2, err := FetchWithClient(context.Background(), clientBool, types.FetchSubscriptionRequest{URL: "https://example.com/sub2"})
+	if err != nil || res2.RoutingProfile == nil {
+		t.Fatalf("expected flexible Routing profile to parse, got err=%v rp=%+v", err, res2.RoutingProfile)
+	}
+	if res2.RoutingProfile.GlobalProxy != "false" || res2.RoutingProfile.FakeDNS != "true" || res2.RoutingProfile.DnsHosts["example.com"] != "1.1.1.1,1.0.0.1" {
+		t.Fatalf("unexpected parsed routing fields: %+v", res2.RoutingProfile)
+	}
+
+	// 3. Base64 body containing #profile-title comment inside
+	inner := "#profile-title: InnerTitle\nvless://11111111-1111-1111-1111-111111111111@1.2.3.4:443#FI"
+	clientInner := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(base64.StdEncoding.EncodeToString([]byte(inner)))),
+			}, nil
+		}),
+	}
+	res3, err := FetchWithClient(context.Background(), clientInner, types.FetchSubscriptionRequest{URL: "https://example.com/sub3"})
+	if err != nil || res3.Meta.Title != "InnerTitle" || len(res3.Nodes) != 1 {
+		t.Fatalf("expected base64-inner comment title, got err=%v title=%q nodes=%d", err, res3.Meta.Title, len(res3.Nodes))
+	}
+
+	// 4. HTML challenge returns error instead of 0 nodes silently
+	clientHTML := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("<!DOCTYPE html><html><body>Just a moment...</body></html>")),
+			}, nil
+		}),
+	}
+	if _, err := FetchWithClient(context.Background(), clientHTML, types.FetchSubscriptionRequest{URL: "https://example.com/sub4"}); err == nil {
+		t.Fatalf("expected HTML response to return an error")
+	}
+
+	// 5. sing-box JSON is NOT flagged as IsJSONRestricted
+	clientSB := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			body := `{"outbounds":[{"type":"vless","tag":"NL SB","server":"1.2.3.4","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"}]}`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}),
+	}
+	res5, err := FetchWithClient(context.Background(), clientSB, types.FetchSubscriptionRequest{URL: "https://example.com/sub5"})
+	if err != nil || len(res5.Nodes) != 1 || res5.Meta.IsJSONRestricted {
+		t.Fatalf("expected sing-box JSON not to be marked IsJSONRestricted, got err=%v nodes=%d restricted=%v", err, len(res5.Nodes), res5.Meta.IsJSONRestricted)
+	}
+}

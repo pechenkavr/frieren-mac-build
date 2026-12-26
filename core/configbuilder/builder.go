@@ -44,15 +44,18 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 	// LoadXrayConfig applies AllowInsecure on the protobuf tls.Config instead.
 	stripAllowInsecure(proxyOutbound)
 
-	directDomainStrategy := "UseIPv4"
-	if req.Advanced.IPv6Mode == "enable" {
+	directDomainStrategy := "UseIPv4v6"
+	switch req.Advanced.IPv6Mode {
+	case "disable":
+		directDomainStrategy = "UseIPv4"
+	case "enable":
 		directDomainStrategy = "UseIP"
 	}
 
 	// Apply Fragment via sockopt.dialerProxy -> fragment-out when enabled
-	// (skip if node already carries its own finalmask fragment config)
+	// (skip UDP-only protocols and nodes carrying their own finalmask config).
 	var outbounds []any
-	useGlobalFrag := req.Advanced.Fragment.Enabled && !hasFinalMask(proxyOutbound)
+	useGlobalFrag := req.Advanced.Fragment.Enabled && !hasFinalMask(proxyOutbound) && !isUDPOnlyOutbound(proxyOutbound)
 	if useGlobalFrag {
 		setOutboundSockopt(proxyOutbound, "", directDomainStrategy, "fragment")
 	} else {
@@ -64,8 +67,8 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 	}
 	setOutboundTCPNoDelay(proxyOutbound)
 
-	// Apply Mux (skip automatically when XTLS Vision flow is configured to avoid Xray error)
-	if req.Advanced.Mux.Enabled && !hasVisionFlow(proxyOutbound) {
+	// Apply Mux only on compatible TCP transports (skip Vision, UDP protocols, and XHTTP).
+	if req.Advanced.Mux.Enabled && !hasVisionFlow(proxyOutbound) && isMuxCompatibleOutbound(proxyOutbound) {
 		concurrency := req.Advanced.Mux.Concurrency
 		if concurrency <= 0 {
 			concurrency = 8
@@ -347,6 +350,16 @@ func normalizeOutbound(ob map[string]any) {
 	settings, _ := ob["settings"].(map[string]any)
 	addr, _ := settings["address"].(string)
 	port := settings["port"]
+	if addr == "" && settings != nil {
+		if srvs, ok := settings["servers"].([]any); ok && len(srvs) > 0 {
+			if first, ok := srvs[0].(map[string]any); ok {
+				addr, _ = first["address"].(string)
+				if port == nil {
+					port = first["port"]
+				}
+			}
+		}
+	}
 	if pStr, ok := port.(string); ok {
 		var pNum int
 		if _, err := fmt.Sscanf(strings.TrimSpace(pStr), "%d", &pNum); err == nil && pNum > 0 {
@@ -805,8 +818,11 @@ func buildDNS(d types.DnsConfig, r types.RoutingConfig, ipv6Mode string) map[str
 		})
 	}
 
-	qs := "UseIPv4"
-	if ipv6Mode == "enable" {
+	qs := "UseIPv4v6"
+	switch ipv6Mode {
+	case "disable":
+		qs = "UseIPv4"
+	case "enable":
 		qs = "UseIP"
 	}
 
@@ -843,6 +859,18 @@ func buildDNS(d types.DnsConfig, r types.RoutingConfig, ipv6Mode string) map[str
 		hosts[domesticHost] = []string{domesticIP}
 	}
 	for k, v := range d.Hosts {
+		if strings.Contains(v, ",") {
+			var parts []string
+			for _, item := range strings.Split(v, ",") {
+				if t := strings.TrimSpace(item); t != "" {
+					parts = append(parts, t)
+				}
+			}
+			if len(parts) > 0 {
+				hosts[k] = parts
+				continue
+			}
+		}
 		hosts[k] = v
 	}
 	dnsCfg["hosts"] = hosts
@@ -996,6 +1024,30 @@ func hasFinalMask(ob map[string]any) bool {
 		return exists
 	}
 	return false
+}
+
+func isUDPOnlyOutbound(ob map[string]any) bool {
+	proto, _ := ob["protocol"].(string)
+	p := strings.ToLower(strings.TrimSpace(proto))
+	return p == "wireguard" || p == "hysteria" || p == "hysteria2"
+}
+
+func isMuxCompatibleOutbound(ob map[string]any) bool {
+	if isUDPOnlyOutbound(ob) {
+		return false
+	}
+	proto, _ := ob["protocol"].(string)
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "vless", "vmess", "trojan", "shadowsocks":
+	default:
+		return false
+	}
+	if ss, ok := ob["streamSettings"].(map[string]any); ok {
+		if netType, _ := ss["network"].(string); strings.EqualFold(netType, "xhttp") || strings.EqualFold(netType, "splithttp") {
+			return false
+		}
+	}
+	return true
 }
 
 func hasVisionFlow(ob map[string]any) bool {

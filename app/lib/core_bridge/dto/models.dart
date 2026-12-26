@@ -285,6 +285,7 @@ class SubscriptionModel {
   final bool notifyBeforeExpire;
   final bool isJsonRestricted;
   final bool isFrierenNative;
+  final String? fullXrayJson;
   final int? lastUpdatedAt;
   final String? lastError;
 
@@ -308,6 +309,7 @@ class SubscriptionModel {
     this.notifyBeforeExpire = false,
     this.isJsonRestricted = false,
     this.isFrierenNative = false,
+    this.fullXrayJson,
     this.lastUpdatedAt,
     this.lastError,
   });
@@ -332,6 +334,7 @@ class SubscriptionModel {
         notifyBeforeExpire: (r['notify_before_expire'] as int? ?? 0) == 1,
         isJsonRestricted: (r['is_json_restricted'] as int? ?? 0) == 1,
         isFrierenNative: (r['is_frieren_native'] as int? ?? 0) == 1,
+        fullXrayJson: r['full_xray_json'] as String?,
         lastUpdatedAt: r['last_updated_at'] as int?,
         lastError: r['last_error'] as String?,
       );
@@ -513,7 +516,7 @@ class AppSettingsModel {
     this.fragmentInterval = '10-20',
     this.muxEnabled = false,
     this.muxConcurrency = 8,
-    this.fakeDnsEnabled = true,
+    this.fakeDnsEnabled = false,
     this.sniffingEnabled = true,
     this.allowInsecure = false,
     this.ipv6Mode = 'prefer_v4',
@@ -545,7 +548,7 @@ class AppSettingsModel {
         fragmentInterval: r['fragment_interval'] as String? ?? '10-20',
         muxEnabled: (r['mux_enabled'] as int? ?? 0) == 1,
         muxConcurrency: r['mux_concurrency'] as int? ?? 8,
-        fakeDnsEnabled: (r['fake_dns_enabled'] as int? ?? 1) == 1,
+        fakeDnsEnabled: (r['fake_dns_enabled'] as int? ?? 0) == 1,
         sniffingEnabled: (r['sniffing_enabled'] as int? ?? 1) == 1,
         allowInsecure: (r['allow_insecure'] as int? ?? 0) == 1,
         ipv6Mode: r['ipv6_mode'] as String? ?? 'prefer_v4',

@@ -567,6 +567,25 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
               // Tab 2: Per-App Proxy
               Column(
                 children: [
+                  if (!Platform.isAndroid)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: tokens.subtleSurface,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: tokens.cardBorder),
+                        ),
+                        child: Text(
+                          s.isEn
+                              ? 'Per-App Proxy filtering is currently supported on Android only.'
+                              : 'Фильтрация трафика по приложениям пока работает только на Android.',
+                          style: TextStyle(fontSize: 12, color: tokens.mutedText),
+                        ),
+                      ),
+                    ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                     child: Column(
@@ -582,13 +601,15 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
                                 value: 'allow',
                                 label: Text(s.isEn ? 'Only these' : 'Только эти')),
                           ],
-                          selected: {settings?.perAppMode ?? 'off'},
-                          onSelectionChanged: (sel) async {
-                            await ref
-                                .read(settingsProvider.notifier)
-                                .update({'per_app_mode': sel.first});
-                            await _loadApps();
-                          },
+                          selected: {Platform.isAndroid ? (settings?.perAppMode ?? 'off') : 'off'},
+                          onSelectionChanged: !Platform.isAndroid
+                              ? null
+                              : (sel) async {
+                                  await ref
+                                      .read(settingsProvider.notifier)
+                                      .update({'per_app_mode': sel.first});
+                                  await _loadApps();
+                                },
                         ),
                         const SizedBox(height: 10),
                         TextField(
@@ -622,7 +643,7 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
                             title: Text(app.name),
                             subtitle: Text(app.identifier,
                                 style: const TextStyle(fontSize: 11)),
-                            onChanged: (settings?.perAppMode ?? 'off') == 'off'
+                            onChanged: (!Platform.isAndroid || (settings?.perAppMode ?? 'off') == 'off')
                                 ? null
                                 : (checked) async {
                                     final mode = settings!.perAppMode;

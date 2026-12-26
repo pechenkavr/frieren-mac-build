@@ -129,27 +129,36 @@ func FetchWithClientAndProgress(ctx context.Context, client *http.Client, req ty
 	emit(int64(len(bodyBytes)), total, true, "")
 	body := string(bodyBytes)
 
-	// Collect metadata from URL fragment (#?...) -> body (#...) -> HTTP Headers (highest priority).
+	// Collect metadata from URL fragment (#?...) -> base64-decoded body comments -> raw body (#...) -> HTTP Headers (highest priority).
 	params := map[string]string{}
 	extractURLParams(req.URL, params)
+	trimmed := strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF"))
+	if decodedBody := tryDecodeBodyComments(trimmed); decodedBody != "" {
+		extractBodyComments(decodedBody, params)
+	}
 	extractBodyComments(body, params)
 	extractHTTPHeaders(resp.Header, params)
 
 	meta := buildMeta(params, req.URL)
 	var routingProfile *types.HappRoutingProfile
-	if rawRouting := params["routing"]; rawRouting != "" {
-		if rp := parseRoutingValue(rawRouting); rp != nil {
-			routingProfile = rp
+	routingEnabled := true
+	if re, exists := params["routing-enable"]; exists && strings.TrimSpace(re) != "" {
+		routingEnabled = isTrue(re)
+	}
+	if routingEnabled {
+		if rawRouting := params["routing"]; rawRouting != "" {
+			if rp := parseRoutingValue(rawRouting); rp != nil {
+				routingProfile = rp
+			}
 		}
 	}
 
-	trimmed := strings.TrimSpace(strings.TrimPrefix(body, "\uFEFF"))
 	var nodes []types.ParsedNode
 	var fullJSON json.RawMessage
 
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		nodes = parser.ParseJSONNodes(trimmed)
-		if len(nodes) > 0 {
+		if len(nodes) > 0 && isFullXrayJSONConfig(trimmed) {
 			meta.IsJSONRestricted = true
 			fullJSON = json.RawMessage(trimmed)
 		}
@@ -159,6 +168,28 @@ func FetchWithClientAndProgress(ctx context.Context, client *http.Client, req ty
 		nodes = clashNodes
 	} else {
 		nodes = parser.ParseNodeList(trimmed)
+	}
+
+	// Refuse to silently return 0 nodes when the server responded with an HTML challenge or JSON error payload.
+	if len(nodes) == 0 && trimmed != "" {
+		lowerTrim := strings.ToLower(trimmed)
+		if strings.HasPrefix(lowerTrim, "<!doctype html") || strings.HasPrefix(lowerTrim, "<html") {
+			err := fmt.Errorf("сервер подписки вернул HTML-страницу вместо списка серверов")
+			emit(int64(len(bodyBytes)), total, true, err.Error())
+			return types.SubscriptionResult{}, err
+		}
+		if strings.HasPrefix(trimmed, "{") {
+			var errObj map[string]any
+			if json.Unmarshal([]byte(trimmed), &errObj) == nil {
+				for _, k := range []string{"detail", "error", "message"} {
+					if v, ok := errObj[k].(string); ok && strings.TrimSpace(v) != "" {
+						err := fmt.Errorf("ошибка подписки: %s", strings.TrimSpace(v))
+						emit(int64(len(bodyBytes)), total, true, err.Error())
+						return types.SubscriptionResult{}, err
+					}
+				}
+			}
+		}
 	}
 
 	return types.SubscriptionResult{
@@ -320,13 +351,59 @@ func parseUserInfo(raw string) *types.UserInfo {
 	return info
 }
 
+func tryDecodeBodyComments(trimmed string) string {
+	if trimmed == "" || strings.Contains(trimmed, "://") || strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+		return ""
+	}
+	cleaned := strings.NewReplacer("\r", "", "\n", "", " ", "", "\t", "").Replace(trimmed)
+	padded := cleaned
+	if m := len(padded) % 4; m != 0 {
+		padded += strings.Repeat("=", 4-m)
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.URLEncoding} {
+		if b, err := enc.DecodeString(padded); err == nil {
+			s := string(b)
+			if strings.Contains(s, "#") && strings.Contains(s, "://") {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func isFullXrayJSONConfig(trimmed string) bool {
+	if !strings.HasPrefix(trimmed, "{") {
+		return false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return false
+	}
+	rawOutbounds, ok := obj["outbounds"].([]any)
+	if !ok || len(rawOutbounds) == 0 {
+		return false
+	}
+	// Distinguish Xray ("protocol") from sing-box ("type" + "server").
+	for _, item := range rawOutbounds {
+		if m, ok := item.(map[string]any); ok {
+			if p, _ := m["protocol"].(string); p != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func parseRoutingValue(raw string) *types.HappRoutingProfile {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil
 	}
-	if unesc, err := url.QueryUnescape(raw); err == nil && strings.Contains(raw, "%") {
-		raw = strings.TrimSpace(unesc)
+	// Use PathUnescape instead of QueryUnescape so literal '+' characters inside Base64 are preserved.
+	if strings.Contains(raw, "%") {
+		if unesc, err := url.PathUnescape(raw); err == nil {
+			raw = strings.TrimSpace(unesc)
+		}
 	}
 	lower := strings.ToLower(raw)
 	for _, prefix := range []string{

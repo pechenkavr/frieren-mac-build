@@ -200,8 +200,8 @@ func TestLegacyHysteria2NormalizationAndTunSockopt(t *testing.T) {
 	if sockopt["interface"] != "Wi-Fi" {
 		t.Fatalf("expected proxy sockopt.interface=Wi-Fi, got %v", sockopt["interface"])
 	}
-	if sockopt["domainStrategy"] != "UseIPv4" {
-		t.Fatalf("expected proxy sockopt.domainStrategy=UseIPv4 in TUN mode, got %v", sockopt["domainStrategy"])
+	if sockopt["domainStrategy"] != "UseIPv4v6" {
+		t.Fatalf("expected proxy sockopt.domainStrategy=UseIPv4v6 in TUN mode (prefer_v4), got %v", sockopt["domainStrategy"])
 	}
 	dnsMap := cfg["dns"].(map[string]any)
 	hostsMap := dnsMap["hosts"].(map[string]any)
@@ -381,5 +381,72 @@ func TestBuildXrayConfigRemoteAndDomesticDoHAndPins(t *testing.T) {
 	dotAddr, _, dotIP := resolveDnsEndpoint("DoT", "tls://dns.quad9.net", "9.9.9.9", "", "77.88.8.8")
 	if dotAddr != "9.9.9.9" || dotIP != "9.9.9.9" {
 		t.Fatalf("expected DoT fallback to IP 9.9.9.9, got addr=%q ip=%q", dotAddr, dotIP)
+	}
+}
+
+func TestBuildXrayConfigUDPMuxAndFragmentGuardsAndIPv6(t *testing.T) {
+	// WireGuard must not receive TCP fragment dialerProxy or mux.
+	wgOut := json.RawMessage(`{
+		"tag": "proxy",
+		"protocol": "wireguard",
+		"settings": {"secretKey":"PRIV=","address":["10.0.0.2/32"],"peers":[{"publicKey":"PUB=","endpoint":"1.2.3.4:51820","allowedIPs":["0.0.0.0/0"]}]}
+	}`)
+	rawWG, err := BuildXrayConfig(types.StartRequest{
+		NodeID:       2,
+		TunnelMode:   types.TunnelModeTun,
+		OutboundJSON: wgOut,
+		Routing:      types.RoutingConfig{GlobalProxy: true},
+		Advanced: types.AdvancedConfig{
+			Fragment: types.FragmentConfig{Enabled: true},
+			Mux:      types.MuxConfig{Enabled: true, Concurrency: 8},
+			IPv6Mode: "prefer_v4",
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildXrayConfig WG failed: %v", err)
+	}
+	var wgCfg map[string]any
+	_ = json.Unmarshal(rawWG, &wgCfg)
+	wgProxy := wgCfg["outbounds"].([]any)[0].(map[string]any)
+	if _, hasMux := wgProxy["mux"]; hasMux {
+		t.Fatalf("wireguard must not get mux")
+	}
+	if ss, ok := wgProxy["streamSettings"].(map[string]any); ok {
+		if so, ok := ss["sockopt"].(map[string]any); ok {
+			if so["dialerProxy"] == "fragment" {
+				t.Fatalf("wireguard must not get TCP fragment dialerProxy")
+			}
+		}
+	}
+	if qs := wgCfg["dns"].(map[string]any)["queryStrategy"]; qs != "UseIPv4v6" {
+		t.Fatalf("expected UseIPv4v6 for prefer_v4, got %v", qs)
+	}
+
+	// Verify Xray accepts UseIPv4v6 and comma-separated DnsHosts
+	vlessOut := json.RawMessage(`{
+		"tag": "proxy",
+		"protocol": "vless",
+		"settings": {"vnext": [{"address": "1.2.3.4", "port": 443, "users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]}]},
+		"streamSettings": {"network": "xhttp", "security": "none", "xhttpSettings": {"path": "/"}}
+	}`)
+	_, rawX, err := LoadXrayConfig(types.StartRequest{
+		NodeID:       3,
+		TunnelMode:   types.TunnelModeTun,
+		OutboundJSON: vlessOut,
+		Routing:      types.RoutingConfig{GlobalProxy: true},
+		DNS:          types.DnsConfig{Hosts: map[string]string{"example.com": "1.1.1.1, 1.0.0.1"}},
+		Advanced:     types.AdvancedConfig{Mux: types.MuxConfig{Enabled: true}, IPv6Mode: "prefer_v4"},
+	})
+	if err != nil {
+		t.Fatalf("LoadXrayConfig with UseIPv4v6 + XHTTP failed: %v", err)
+	}
+	var xCfg map[string]any
+	_ = json.Unmarshal(rawX, &xCfg)
+	if _, hasMux := xCfg["outbounds"].([]any)[0].(map[string]any)["mux"]; hasMux {
+		t.Fatalf("xhttp must not get mux")
+	}
+	exHosts := xCfg["dns"].(map[string]any)["hosts"].(map[string]any)["example.com"].([]any)
+	if len(exHosts) != 2 || exHosts[0] != "1.1.1.1" || exHosts[1] != "1.0.0.1" {
+		t.Fatalf("expected comma-separated DnsHosts split into slice, got %v", exHosts)
 	}
 }
