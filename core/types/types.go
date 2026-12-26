@@ -58,11 +58,12 @@ type PerAppConfig struct {
 
 // DnsConfig controls Remote, Domestic, FakeDNS, and static Hosts.
 type DnsConfig struct {
-	RemoteType     string              `json:"remote_type"`     // DoH, DoT, DoU, FakeDNS
-	RemoteDomain   string              `json:"remote_domain"`   // e.g. https://cloudflare-dns.com/dns-query
-	RemoteIP       string              `json:"remote_ip"`       // e.g. 1.1.1.1
-	DomesticType   string              `json:"domestic_type"`   // DoU, DoH, DoT
-	DomesticIP     string              `json:"domestic_ip"`     // e.g. 77.88.8.8
+	RemoteType     string              `json:"remote_type"`               // DoH, DoT, DoU, FakeDNS
+	RemoteDomain   string              `json:"remote_domain"`             // e.g. https://cloudflare-dns.com/dns-query
+	RemoteIP       string              `json:"remote_ip"`                 // e.g. 1.1.1.1
+	DomesticType   string              `json:"domestic_type"`             // DoU, DoH, DoT
+	DomesticDomain string              `json:"domestic_domain,omitempty"` // e.g. https://dns10.quad9.net/dns-query
+	DomesticIP     string              `json:"domestic_ip"`               // e.g. 77.88.8.8
 	FakeDNS        bool                `json:"fake_dns"`
 	Hosts          map[string]string   `json:"hosts,omitempty"`
 	ResolvedHosts  map[string][]string `json:"resolved_hosts,omitempty"`

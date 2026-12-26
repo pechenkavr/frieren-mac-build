@@ -35,8 +35,32 @@ func FromHappProfile(p types.HappRoutingProfile, geoDir string) (types.RoutingCo
 		}
 	}
 
+	seen := map[string]bool{}
 	for _, step := range strings.Split(routeOrder, "-") {
-		switch strings.ToLower(strings.TrimSpace(step)) {
+		s := strings.ToLower(strings.TrimSpace(step))
+		if seen[s] {
+			continue
+		}
+		switch s {
+		case "block":
+			seen[s] = true
+			appendList(p.BlockSites, false, "block")
+			appendList(p.BlockIP, true, "block")
+		case "proxy":
+			seen[s] = true
+			appendList(p.ProxySites, false, "proxy")
+			appendList(p.ProxyIP, true, "proxy")
+		case "direct":
+			seen[s] = true
+			appendList(p.DirectSites, false, "direct")
+			appendList(p.DirectIP, true, "direct")
+		}
+	}
+	for _, s := range []string{"block", "proxy", "direct"} {
+		if seen[s] {
+			continue
+		}
+		switch s {
 		case "block":
 			appendList(p.BlockSites, false, "block")
 			appendList(p.BlockIP, true, "block")
@@ -59,12 +83,13 @@ func FromHappProfile(p types.HappRoutingProfile, geoDir string) (types.RoutingCo
 	}
 
 	dc := types.DnsConfig{
-		RemoteType:   nonEmpty(p.RemoteDNSType, "DoH"),
-		RemoteDomain: nonEmpty(p.RemoteDNSDomain, "https://cloudflare-dns.com/dns-query"),
-		RemoteIP:     nonEmpty(p.RemoteDNSIP, "1.1.1.1"),
-		DomesticType: nonEmpty(p.DomesticDNSType, "DoU"),
-		DomesticIP:   nonEmpty(p.DomesticDNSIP, "77.88.8.8"),
-		Hosts:        p.DnsHosts,
+		RemoteType:     nonEmpty(p.RemoteDNSType, "DoH"),
+		RemoteDomain:   nonEmpty(p.RemoteDNSDomain, "https://cloudflare-dns.com/dns-query"),
+		RemoteIP:       nonEmpty(p.RemoteDNSIP, "1.1.1.1"),
+		DomesticType:   nonEmpty(p.DomesticDNSType, "DoU"),
+		DomesticDomain: strings.TrimSpace(p.DomesticDNSDomain),
+		DomesticIP:     nonEmpty(p.DomesticDNSIP, "77.88.8.8"),
+		Hosts:          p.DnsHosts,
 	}
 
 	return rc, dc

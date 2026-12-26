@@ -566,11 +566,18 @@ func (e *Engine) preResolveTunHostsLocked(parent context.Context, req *types.Sta
 	if host := extractOutboundHost(req.OutboundJSON); host != "" {
 		candidates = append(candidates, host)
 	}
-	if req.DNS.RemoteDomain != "" {
+	if req.DNS.RemoteDomain != "" && net.ParseIP(strings.TrimSpace(req.DNS.RemoteIP)) == nil {
 		if u, err := url.Parse(req.DNS.RemoteDomain); err == nil && u.Hostname() != "" {
 			candidates = append(candidates, u.Hostname())
 		} else if !strings.Contains(req.DNS.RemoteDomain, "/") {
 			candidates = append(candidates, req.DNS.RemoteDomain)
+		}
+	}
+	if req.DNS.DomesticDomain != "" && net.ParseIP(strings.TrimSpace(req.DNS.DomesticIP)) == nil {
+		if u, err := url.Parse(req.DNS.DomesticDomain); err == nil && u.Hostname() != "" {
+			candidates = append(candidates, u.Hostname())
+		} else if !strings.Contains(req.DNS.DomesticDomain, "/") {
+			candidates = append(candidates, req.DNS.DomesticDomain)
 		}
 	}
 	if len(candidates) == 0 {

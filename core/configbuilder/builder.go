@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,7 +177,7 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 	cfg := map[string]any{
 		"outbounds": outbounds,
 		"dns":       buildDNS(dnsCfgInput, req.Routing, req.Advanced.IPv6Mode),
-		"routing":   buildRouting(req.Routing),
+		"routing":   buildRouting(req.Routing, dnsCfgInput),
 	}
 
 	if !req.Advanced.DisableLog {
@@ -702,12 +703,71 @@ func hasGeoAsset(geoDir, file string) bool {
 	return err == nil && !st.IsDir() && st.Size() > 0
 }
 
-func buildDNS(d types.DnsConfig, r types.RoutingConfig, ipv6Mode string) map[string]any {
-	remoteAddr := nonEmpty(d.RemoteDomain, nonEmpty(d.RemoteIP, "https://cloudflare-dns.com/dns-query"))
-	if strings.EqualFold(d.RemoteType, "DoU") || strings.EqualFold(d.RemoteType, "UDP") {
-		remoteAddr = nonEmpty(d.RemoteIP, "1.1.1.1")
+func resolveDnsEndpoint(dnsType, domain, ip, defaultDomain, defaultIP string) (addr, host, resolvedIP string) {
+	t := strings.ToUpper(strings.TrimSpace(dnsType))
+	d := strings.TrimSpace(domain)
+	i := strings.TrimSpace(ip)
+	if t == "DOU" || t == "UDP" {
+		target := nonEmpty(i, defaultIP)
+		return target, "", target
 	}
-	domesticAddr := nonEmpty(d.DomesticIP, "77.88.8.8")
+	// Xray 26 has no native tls:// (DoT) DNS client; fall back cleanly to DoH if a DoH URL
+	// is supplied or to classic UDP IP so config loading never fails.
+	if t == "DOT" {
+		if strings.HasPrefix(strings.ToLower(d), "https://") || strings.HasPrefix(strings.ToLower(d), "https+local://") {
+			if u, err := url.Parse(d); err == nil && u.Hostname() != "" {
+				return d, u.Hostname(), i
+			}
+			return d, "", i
+		}
+		target := nonEmpty(i, defaultIP)
+		return target, "", target
+	}
+	if d == "" {
+		if i != "" {
+			if t == "DOH" {
+				return fmt.Sprintf("https://%s/dns-query", i), "", i
+			}
+			return i, "", i
+		}
+		d = defaultDomain
+	}
+	lower := strings.ToLower(d)
+	if t == "DOH" && !strings.Contains(lower, "://") {
+		d = "https://" + strings.TrimSuffix(d, "/") + "/dns-query"
+	}
+	if u, err := url.Parse(d); err == nil && u.Hostname() != "" {
+		h := u.Hostname()
+		if net.ParseIP(h) != nil {
+			return d, "", h
+		}
+		return d, h, i
+	}
+	if net.ParseIP(d) != nil {
+		return d, "", d
+	}
+	if d != "" {
+		return d, "", i
+	}
+	target := nonEmpty(i, defaultIP)
+	return target, "", target
+}
+
+func buildDNS(d types.DnsConfig, r types.RoutingConfig, ipv6Mode string) map[string]any {
+	remoteAddr, remoteHost, remoteIP := resolveDnsEndpoint(
+		d.RemoteType,
+		d.RemoteDomain,
+		d.RemoteIP,
+		"https://cloudflare-dns.com/dns-query",
+		"1.1.1.1",
+	)
+	domesticAddr, domesticHost, domesticIP := resolveDnsEndpoint(
+		d.DomesticType,
+		d.DomesticDomain,
+		d.DomesticIP,
+		"",
+		"77.88.8.8",
+	)
 	hasGeoSite := hasGeoAsset(r.GeoDir, "geosite.dat")
 
 	var directDomains []string
@@ -759,10 +819,28 @@ func buildDNS(d types.DnsConfig, r types.RoutingConfig, ipv6Mode string) map[str
 		"cloudflare-dns.com": []string{"1.1.1.1", "1.0.0.1"},
 		"dns.google":         []string{"8.8.8.8", "8.8.4.4"},
 	}
+	// Apply pre-resolved hosts first, then keep explicit DNS IPs authoritative so
+	// ISP DNS responses can never poison DoH endpoints like cloudflare-dns.com.
 	for k, ips := range d.ResolvedHosts {
-		if len(ips) > 0 {
-			hosts[k] = ips
+		if len(ips) == 0 {
+			continue
 		}
+		if _, isStaticDefault := hosts[k]; isStaticDefault {
+			continue
+		}
+		hosts[k] = ips
+	}
+	if remoteHost != "" && net.ParseIP(remoteIP) != nil {
+		if strings.EqualFold(remoteHost, "cloudflare-dns.com") && remoteIP == "1.1.1.1" {
+			hosts[remoteHost] = []string{"1.1.1.1", "1.0.0.1"}
+		} else if strings.EqualFold(remoteHost, "dns.google") && remoteIP == "8.8.8.8" {
+			hosts[remoteHost] = []string{"8.8.8.8", "8.8.4.4"}
+		} else {
+			hosts[remoteHost] = []string{remoteIP}
+		}
+	}
+	if domesticHost != "" && net.ParseIP(domesticIP) != nil {
+		hosts[domesticHost] = []string{domesticIP}
 	}
 	for k, v := range d.Hosts {
 		hosts[k] = v
@@ -771,7 +849,7 @@ func buildDNS(d types.DnsConfig, r types.RoutingConfig, ipv6Mode string) map[str
 	return dnsCfg
 }
 
-func buildRouting(r types.RoutingConfig) map[string]any {
+func buildRouting(r types.RoutingConfig, d types.DnsConfig) map[string]any {
 	strategy := nonEmpty(r.DomainStrategy, "IPIfNonMatch")
 	hasGeoIP := hasGeoAsset(r.GeoDir, "geoip.dat")
 	hasGeoSite := hasGeoAsset(r.GeoDir, "geosite.dat")
@@ -796,6 +874,49 @@ func buildRouting(r types.RoutingConfig) map[string]any {
 		rules = append(rules, map[string]any{
 			"type":        "field",
 			"ip":          []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"},
+			"outboundTag": "direct",
+		})
+	}
+
+	// Pin Remote DNS endpoint to proxy and Domestic DNS endpoint to direct before user rules
+	// (prevents block-direct-proxy / TSPU throttling from breaking DoH lookups).
+	_, remoteHost, remoteIP := resolveDnsEndpoint(
+		d.RemoteType, d.RemoteDomain, d.RemoteIP,
+		"https://cloudflare-dns.com/dns-query", "1.1.1.1",
+	)
+	_, domesticHost, domesticIP := resolveDnsEndpoint(
+		d.DomesticType, d.DomesticDomain, d.DomesticIP,
+		"", "77.88.8.8",
+	)
+	if remoteHost != "" {
+		rules = append(rules, map[string]any{
+			"type":        "field",
+			"domain":      []string{"full:" + remoteHost},
+			"port":        "53,443",
+			"outboundTag": "proxy",
+		})
+	}
+	if net.ParseIP(remoteIP) != nil {
+		rules = append(rules, map[string]any{
+			"type":        "field",
+			"ip":          []string{remoteIP},
+			"port":        "53,443",
+			"outboundTag": "proxy",
+		})
+	}
+	if domesticHost != "" && !strings.EqualFold(domesticHost, remoteHost) {
+		rules = append(rules, map[string]any{
+			"type":        "field",
+			"domain":      []string{"full:" + domesticHost},
+			"port":        "53,443",
+			"outboundTag": "direct",
+		})
+	}
+	if net.ParseIP(domesticIP) != nil && domesticIP != remoteIP {
+		rules = append(rules, map[string]any{
+			"type":        "field",
+			"ip":          []string{domesticIP},
+			"port":        "53,443",
 			"outboundTag": "direct",
 		})
 	}

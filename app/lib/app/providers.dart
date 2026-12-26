@@ -556,6 +556,7 @@ class VpnController {
           'remote_domain': profile.remoteDnsDomain,
           'remote_ip': profile.remoteDnsIp,
           'domestic_type': profile.domesticDnsType,
+          'domestic_domain': profile.domesticDnsDomain,
           'domestic_ip': profile.domesticDnsIp,
           'fake_dns': settings.fakeDnsEnabled,
           'hosts': jsonDecode(profile.dnsHostsJson),

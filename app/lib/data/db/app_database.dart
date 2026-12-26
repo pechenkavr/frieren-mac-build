@@ -23,7 +23,7 @@ class AppDatabase {
     final dbPath = p.join(dir.path, 'frieren_vpn.db');
     _db = await sqf.openDatabase(
       dbPath,
-      version: 3,
+      version: 4,
       onConfigure: (database) async {
         await database.execute('PRAGMA foreign_keys = ON;');
       },
@@ -41,6 +41,10 @@ class AppDatabase {
         if (oldVersion < 3) {
           // Avoid 198.18.0.0/15 FakeDNS IP cache poisoning timeouts across server switches.
           await database.execute('UPDATE app_settings SET fake_dns_enabled = 0;');
+        }
+        if (oldVersion < 4) {
+          await database.execute(
+              "ALTER TABLE routing_profiles ADD COLUMN domestic_dns_domain TEXT NOT NULL DEFAULT '';");
         }
       },
     );
@@ -109,6 +113,7 @@ class AppDatabase {
         remote_dns_domain TEXT NOT NULL DEFAULT 'https://cloudflare-dns.com/dns-query',
         remote_dns_ip TEXT NOT NULL DEFAULT '1.1.1.1',
         domestic_dns_type TEXT NOT NULL DEFAULT 'DoU',
+        domestic_dns_domain TEXT NOT NULL DEFAULT '',
         domestic_dns_ip TEXT NOT NULL DEFAULT '77.88.8.8',
         dns_hosts_json TEXT NOT NULL DEFAULT '{}',
         geoip_url TEXT NOT NULL DEFAULT '',
@@ -680,6 +685,7 @@ class AppDatabase {
           rp['RemoteDNSDomain'] ?? 'https://cloudflare-dns.com/dns-query',
       'remote_dns_ip': rp['RemoteDNSIP'] ?? '1.1.1.1',
       'domestic_dns_type': rp['DomesticDNSType'] ?? 'DoU',
+      'domestic_dns_domain': rp['DomesticDNSDomain'] ?? '',
       'domestic_dns_ip': rp['DomesticDNSIP'] ?? '77.88.8.8',
       'dns_hosts_json': jsonEncode(rp['DnsHosts'] ?? {}),
       'geoip_url': rp['Geoipurl'] ?? '',
@@ -725,12 +731,41 @@ class AppDatabase {
       }
     }
 
-    await addList(rp['BlockSites'], 'block', false);
-    await addList(rp['BlockIp'], 'block', true);
-    await addList(rp['ProxySites'], 'proxy', false);
-    await addList(rp['ProxyIp'], 'proxy', true);
-    await addList(rp['DirectSites'], 'direct', false);
-    await addList(rp['DirectIp'], 'direct', true);
+    final routeOrder =
+        (rp['RouteOrder']?.toString().trim().isNotEmpty == true)
+            ? rp['RouteOrder'].toString().trim()
+            : 'block-proxy-direct';
+    final seenSteps = <String>{};
+    Future<void> addStep(String step) async {
+      switch (step) {
+        case 'block':
+          await addList(rp['BlockSites'], 'block', false);
+          await addList(rp['BlockIp'], 'block', true);
+          break;
+        case 'proxy':
+          await addList(rp['ProxySites'], 'proxy', false);
+          await addList(rp['ProxyIp'], 'proxy', true);
+          break;
+        case 'direct':
+          await addList(rp['DirectSites'], 'direct', false);
+          await addList(rp['DirectIp'], 'direct', true);
+          break;
+      }
+    }
+
+    for (final rawStep in routeOrder.split('-')) {
+      final step = rawStep.trim().toLowerCase();
+      if (step == 'block' || step == 'proxy' || step == 'direct') {
+        if (seenSteps.add(step)) {
+          await addStep(step);
+        }
+      }
+    }
+    for (final fallbackStep in const ['block', 'proxy', 'direct']) {
+      if (seenSteps.add(fallbackStep)) {
+        await addStep(fallbackStep);
+      }
+    }
     return profileId;
   }
 

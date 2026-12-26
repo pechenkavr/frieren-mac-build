@@ -272,3 +272,114 @@ func TestLoadMultiOutboundPingConfigHysteriaResolvedIP(t *testing.T) {
 		return h
 	}())
 }
+
+func TestBuildXrayConfigRemoteAndDomesticDoHAndPins(t *testing.T) {
+	outbound := json.RawMessage(`{
+		"tag": "proxy",
+		"protocol": "vless",
+		"settings": {
+			"vnext": [{
+				"address": "1.2.3.4",
+				"port": 443,
+				"users": [{"id": "11111111-1111-1111-1111-111111111111", "encryption": "none"}]
+			}]
+		},
+		"streamSettings": {"network": "tcp", "security": "reality", "realitySettings": {"serverName": "google.com", "fingerprint": "chrome", "publicKey": "n8PWdAz7vVxt426yzLmJM1xBHbSJbXrRIDAzUR9YD14", "shortId": "331415"}}
+	}`)
+
+	req := types.StartRequest{
+		NodeID:       1,
+		TunnelMode:   types.TunnelModeTun,
+		OutboundJSON: outbound,
+		Routing: types.RoutingConfig{
+			GlobalProxy:    true,
+			RouteOrder:     "block-direct-proxy",
+			DomainStrategy: "IPIfNonMatch",
+			Rules: []types.RoutingRule{
+				{Type: "domain_suffix", Value: "ru", Action: "direct"},
+				{Type: "ip_cidr", Value: "1.1.1.1/32", Action: "direct"},
+			},
+		},
+		DNS: types.DnsConfig{
+			RemoteType:     "DoH",
+			RemoteDomain:   "https://cloudflare-dns.com/dns-query",
+			RemoteIP:       "1.1.1.1",
+			DomesticType:   "DoH",
+			DomesticDomain: "https://dns10.quad9.net/dns-query",
+			DomesticIP:     "149.112.112.10",
+			ResolvedHosts: map[string][]string{
+				"cloudflare-dns.com": {"203.0.113.99"},
+			},
+		},
+		Advanced: types.AdvancedConfig{Sniffing: true},
+	}
+
+	_, rawCfg, err := LoadXrayConfig(req)
+	if err != nil {
+		t.Fatalf("LoadXrayConfig failed: %v", err)
+	}
+
+	var cfg map[string]any
+	if err := json.Unmarshal(rawCfg, &cfg); err != nil {
+		t.Fatalf("unmarshal generated config: %v", err)
+	}
+
+	dnsCfg := cfg["dns"].(map[string]any)
+	servers := dnsCfg["servers"].([]any)
+	if servers[0] != "https://cloudflare-dns.com/dns-query" {
+		t.Fatalf("expected remote DoH server first, got %v", servers[0])
+	}
+	domSrv := servers[1].(map[string]any)
+	if domSrv["address"] != "https://dns10.quad9.net/dns-query" {
+		t.Fatalf("expected domestic DoH URL, got %v", domSrv["address"])
+	}
+
+	hosts := dnsCfg["hosts"].(map[string]any)
+	cfHosts := hosts["cloudflare-dns.com"].([]any)
+	if cfHosts[0] != "1.1.1.1" {
+		t.Fatalf("expected static cloudflare-dns.com host to resist poisoned ResolvedHosts, got %v", cfHosts)
+	}
+	q9Hosts := hosts["dns10.quad9.net"].([]any)
+	if q9Hosts[0] != "149.112.112.10" {
+		t.Fatalf("expected static dns10.quad9.net host 149.112.112.10, got %v", q9Hosts)
+	}
+
+	rules := cfg["routing"].(map[string]any)["rules"].([]any)
+	var sawRemoteDomain, sawRemoteIP, sawDomesticDomain, sawDomesticIP bool
+	for _, item := range rules {
+		r := item.(map[string]any)
+		tag, _ := r["outboundTag"].(string)
+		if doms, ok := r["domain"].([]any); ok && len(doms) == 1 {
+			if doms[0] == "full:cloudflare-dns.com" && tag == "proxy" {
+				sawRemoteDomain = true
+			}
+			if doms[0] == "full:dns10.quad9.net" && tag == "direct" {
+				sawDomesticDomain = true
+			}
+			if doms[0] == "domain:ru" {
+				if !sawRemoteDomain || !sawRemoteIP || !sawDomesticDomain || !sawDomesticIP {
+					t.Fatalf("expected DNS pins before user rules: remoteD=%v remoteIP=%v domD=%v domIP=%v",
+						sawRemoteDomain, sawRemoteIP, sawDomesticDomain, sawDomesticIP)
+				}
+			}
+		}
+		if ips, ok := r["ip"].([]any); ok && len(ips) == 1 {
+			if ips[0] == "1.1.1.1" && tag == "proxy" {
+				sawRemoteIP = true
+			}
+			if ips[0] == "149.112.112.10" && tag == "direct" {
+				sawDomesticIP = true
+			}
+		}
+	}
+	if !sawRemoteDomain || !sawRemoteIP || !sawDomesticDomain || !sawDomesticIP {
+		t.Fatalf("missing expected DNS routing pins: remoteD=%v remoteIP=%v domD=%v domIP=%v",
+			sawRemoteDomain, sawRemoteIP, sawDomesticDomain, sawDomesticIP)
+	}
+
+	// Verify DoT never emits unsupported tls:// scheme
+	dotAddr, _, dotIP := resolveDnsEndpoint("DoT", "tls://dns.quad9.net", "9.9.9.9", "", "77.88.8.8")
+	if dotAddr != "9.9.9.9" || dotIP != "9.9.9.9" {
+		t.Fatalf("expected DoT fallback to IP 9.9.9.9, got addr=%q ip=%q", dotAddr, dotIP)
+	}
+}

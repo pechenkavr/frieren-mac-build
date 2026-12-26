@@ -419,6 +419,7 @@ class RoutingProfileModel {
   final String remoteDnsDomain;
   final String remoteDnsIp;
   final String domesticDnsType;
+  final String domesticDnsDomain;
   final String domesticDnsIp;
   final String dnsHostsJson;
   final String geoipUrl;
@@ -437,6 +438,7 @@ class RoutingProfileModel {
     this.remoteDnsDomain = 'https://cloudflare-dns.com/dns-query',
     this.remoteDnsIp = '1.1.1.1',
     this.domesticDnsType = 'DoU',
+    this.domesticDnsDomain = '',
     this.domesticDnsIp = '77.88.8.8',
     this.dnsHostsJson = '{}',
     this.geoipUrl = '',
@@ -457,6 +459,7 @@ class RoutingProfileModel {
             r['remote_dns_domain'] as String? ?? 'https://cloudflare-dns.com/dns-query',
         remoteDnsIp: r['remote_dns_ip'] as String? ?? '1.1.1.1',
         domesticDnsType: r['domestic_dns_type'] as String? ?? 'DoU',
+        domesticDnsDomain: r['domestic_dns_domain'] as String? ?? '',
         domesticDnsIp: r['domestic_dns_ip'] as String? ?? '77.88.8.8',
         dnsHostsJson: r['dns_hosts_json'] as String? ?? '{}',
         geoipUrl: r['geoip_url'] as String? ?? '',
