@@ -200,8 +200,8 @@ func TestLegacyHysteria2NormalizationAndTunSockopt(t *testing.T) {
 	if sockopt["interface"] != "Wi-Fi" {
 		t.Fatalf("expected proxy sockopt.interface=Wi-Fi, got %v", sockopt["interface"])
 	}
-	if sockopt["domainStrategy"] != "UseIPv4v6" {
-		t.Fatalf("expected proxy sockopt.domainStrategy=UseIPv4v6 in TUN mode (prefer_v4), got %v", sockopt["domainStrategy"])
+	if sockopt["domainStrategy"] != "UseIPv4" {
+		t.Fatalf("expected proxy sockopt.domainStrategy=UseIPv4 in TUN mode (prefer_v4), got %v", sockopt["domainStrategy"])
 	}
 	dnsMap := cfg["dns"].(map[string]any)
 	hostsMap := dnsMap["hosts"].(map[string]any)
@@ -325,13 +325,34 @@ func TestBuildXrayConfigRemoteAndDomesticDoHAndPins(t *testing.T) {
 	}
 
 	dnsCfg := cfg["dns"].(map[string]any)
-	servers := dnsCfg["servers"].([]any)
-	if servers[0] != "https://cloudflare-dns.com/dns-query" {
-		t.Fatalf("expected remote DoH server first, got %v", servers[0])
+	if dnsCfg["serveStale"] != true || dnsCfg["enableParallelQuery"] != true {
+		t.Fatalf("expected serveStale=true and enableParallelQuery=true, got %+v", dnsCfg)
 	}
-	domSrv := servers[1].(map[string]any)
+	servers := dnsCfg["servers"].([]any)
+	remoteSrv := servers[0].(map[string]any)
+	if remoteSrv["address"] != "https://cloudflare-dns.com/dns-query" || remoteSrv["timeoutMs"].(float64) != 3000 {
+		t.Fatalf("expected remote DoH server first with 3000ms timeout, got %+v", servers[0])
+	}
+	fastDomSrv := servers[1].(map[string]any)
+	if fastDomSrv["address"] != "77.88.8.8" || fastDomSrv["timeoutMs"].(float64) != 2000 {
+		t.Fatalf("expected fast 77.88.8.8 ahead of throttled Quad9, got %+v", servers[1])
+	}
+	domSrv := servers[2].(map[string]any)
 	if domSrv["address"] != "https://dns10.quad9.net/dns-query" {
-		t.Fatalf("expected domestic DoH URL, got %v", domSrv["address"])
+		t.Fatalf("expected domestic DoH URL as fallback, got %v", domSrv["address"])
+	}
+	// Verify sniffing routeOnly=true when FakeDNS is off
+	socksIn := cfg["inbounds"].([]any)[0].(map[string]any)
+	if socksIn["sniffing"].(map[string]any)["routeOnly"] != true {
+		t.Fatalf("expected routeOnly=true when FakeDNS is disabled")
+	}
+	// Verify tuned policy values (512 KB buffer, non-aggressive timeouts)
+	lvl0 := cfg["policy"].(map[string]any)["levels"].(map[string]any)["0"].(map[string]any)
+	if lvl0["bufferSize"].(float64) != 512 || lvl0["downlinkOnly"].(float64) != 5 {
+		t.Fatalf("unexpected tuned policy level 0: %+v", lvl0)
+	}
+	if cfg["routing"].(map[string]any)["domainMatcher"] != "hybrid" {
+		t.Fatalf("expected domainMatcher=hybrid")
 	}
 
 	hosts := dnsCfg["hosts"].(map[string]any)
@@ -418,11 +439,11 @@ func TestBuildXrayConfigUDPMuxAndFragmentGuardsAndIPv6(t *testing.T) {
 			}
 		}
 	}
-	if qs := wgCfg["dns"].(map[string]any)["queryStrategy"]; qs != "UseIPv4v6" {
-		t.Fatalf("expected UseIPv4v6 for prefer_v4, got %v", qs)
+	if qs := wgCfg["dns"].(map[string]any)["queryStrategy"]; qs != "UseIPv4" {
+		t.Fatalf("expected UseIPv4 for prefer_v4, got %v", qs)
 	}
 
-	// Verify Xray accepts UseIPv4v6 and comma-separated DnsHosts
+	// Verify Xray accepts UseIPv4, XHTTP mux guard, and comma-separated DnsHosts
 	vlessOut := json.RawMessage(`{
 		"tag": "proxy",
 		"protocol": "vless",

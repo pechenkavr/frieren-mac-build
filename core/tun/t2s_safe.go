@@ -36,6 +36,11 @@ func startTun2Socks(ifName string, tunFD int, mtu int, socksPort int) (*t2sInsta
 
 	var dev device.Device
 	if tunFD > 0 {
+		// Clamp mobile TUN fd MTU to 1280 to match Android VpnService.Builder.setMtu(1280),
+		// preventing dropped >1280B packets and stalled Telegram media downloads.
+		if mtu <= 0 || mtu > 1280 {
+			mtu = 1280
+		}
 		offset := 0
 		if runtime.GOOS == "ios" {
 			offset = 4
@@ -52,10 +57,16 @@ func startTun2Socks(ifName string, tunFD int, mtu int, socksPort int) (*t2sInsta
 		}
 	}
 
+	maxBuf := 2 * 1024 * 1024
+	if runtime.GOOS == "android" || runtime.GOOS == "ios" {
+		maxBuf = 1024 * 1024
+	}
 	opts := []option.Option{
 		option.WithTCPModerateReceiveBuffer(true),
-		option.WithTCPSendBufferSize(4 * 1024 * 1024),
-		option.WithTCPReceiveBufferSize(4 * 1024 * 1024),
+		option.WithTCPSACKEnabled(true),
+		option.WithTCPDelay(false),
+		option.WithTCPSendBufferSizeRange(4*1024, 256*1024, maxBuf),
+		option.WithTCPReceiveBufferSizeRange(4*1024, 256*1024, maxBuf),
 	}
 	stk, err := t2s_core.CreateStack(&t2s_core.Config{
 		LinkEndpoint:     dev,

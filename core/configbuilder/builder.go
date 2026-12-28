@@ -44,11 +44,8 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 	// LoadXrayConfig applies AllowInsecure on the protobuf tls.Config instead.
 	stripAllowInsecure(proxyOutbound)
 
-	directDomainStrategy := "UseIPv4v6"
-	switch req.Advanced.IPv6Mode {
-	case "disable":
-		directDomainStrategy = "UseIPv4"
-	case "enable":
+	directDomainStrategy := "UseIPv4"
+	if req.Advanced.IPv6Mode == "enable" {
 		directDomainStrategy = "UseIP"
 	}
 
@@ -146,10 +143,17 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 	req.Advanced.SocksPort = socksPort
 	req.Advanced.HTTPPort = httpPort
 
+	useFakeDNS := req.DNS.FakeDNS && req.TunnelMode != types.TunnelModeSystemProxy
+	dnsCfgInput := req.DNS
+	dnsCfgInput.FakeDNS = useFakeDNS
+
+	// Use routeOnly=true whenever FakeDNS is off so Xray keeps the app's original
+	// destination IP (eliminates redundant DNS lookups and prevents breaking IP-pinned
+	// flows such as Telegram MTProto media DCs). FakeDNS requires routeOnly=false.
 	sniffing := map[string]any{
 		"enabled":      req.Advanced.Sniffing,
 		"destOverride": []string{"http", "tls", "quic", "fakedns"},
-		"routeOnly":    false,
+		"routeOnly":    !useFakeDNS,
 	}
 
 	inbounds := []any{
@@ -172,10 +176,6 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 			"sniffing": sniffing,
 		},
 	}
-
-	useFakeDNS := req.DNS.FakeDNS && req.TunnelMode != types.TunnelModeSystemProxy
-	dnsCfgInput := req.DNS
-	dnsCfgInput.FakeDNS = useFakeDNS
 
 	cfg := map[string]any{
 		"outbounds": outbounds,
@@ -766,6 +766,14 @@ func resolveDnsEndpoint(dnsType, domain, ip, defaultDomain, defaultIP string) (a
 	return target, "", target
 }
 
+func isThrottledDomesticDNS(addr, host, ip string) bool {
+	lowerAddr := strings.ToLower(addr)
+	lowerHost := strings.ToLower(host)
+	return strings.Contains(lowerAddr, "quad9.net") ||
+		strings.Contains(lowerHost, "quad9.net") ||
+		ip == "149.112.112.10" || ip == "149.112.112.112" || ip == "9.9.9.9" || ip == "9.9.9.10"
+}
+
 func buildDNS(d types.DnsConfig, r types.RoutingConfig, ipv6Mode string) map[string]any {
 	remoteAddr, remoteHost, remoteIP := resolveDnsEndpoint(
 		d.RemoteType,
@@ -801,35 +809,50 @@ func buildDNS(d types.DnsConfig, r types.RoutingConfig, ipv6Mode string) map[str
 		}
 	}
 
+	// Xray infra/conf/dns.go only accepts UseIP / UseIPv4 / UseIPv6 / UseSys
+	// ("UseIPv4v6" silently becomes USE_IP and triggers slow AAAA lookups on IPv4-only links).
+	qs := "UseIPv4"
+	if ipv6Mode == "enable" {
+		qs = "UseIP"
+	}
+
 	servers := []any{}
 	if d.FakeDNS {
 		servers = append(servers, "fakedns")
 	}
-	servers = append(servers, remoteAddr)
-	if len(directDomains) > 0 {
-		servers = append(servers, map[string]any{
-			"address": domesticAddr,
-			"domains": directDomains,
-		})
-	} else if hasGeoSite && isValidGeoRule(r.GeoDir, "geosite", "geosite:private") {
-		servers = append(servers, map[string]any{
-			"address": domesticAddr,
-			"domains": []string{"geosite:private"},
-		})
+	servers = append(servers, map[string]any{
+		"address":       remoteAddr,
+		"timeoutMs":     3000,
+		"queryStrategy": qs,
+	})
+	if len(directDomains) == 0 && hasGeoSite && isValidGeoRule(r.GeoDir, "geosite", "geosite:private") {
+		directDomains = []string{"geosite:private"}
 	}
-
-	qs := "UseIPv4v6"
-	switch ipv6Mode {
-	case "disable":
-		qs = "UseIPv4"
-	case "enable":
-		qs = "UseIP"
+	if len(directDomains) > 0 {
+		// Quad9 (149.112.112.10 / dns10.quad9.net) is heavily throttled/dropped by TSPU in RU,
+		// causing 10-15s stalls on direct .ru sites. Put fast Yandex DNS (77.88.8.8) first.
+		if isThrottledDomesticDNS(domesticAddr, domesticHost, domesticIP) {
+			servers = append(servers, map[string]any{
+				"address":       "77.88.8.8",
+				"domains":       directDomains,
+				"timeoutMs":     2000,
+				"queryStrategy": qs,
+			})
+		}
+		servers = append(servers, map[string]any{
+			"address":       domesticAddr,
+			"domains":       directDomains,
+			"timeoutMs":     2000,
+			"queryStrategy": qs,
+		})
 	}
 
 	dnsCfg := map[string]any{
-		"servers":       servers,
-		"queryStrategy": qs,
-		"disableCache":  d.DisableCache,
+		"servers":             servers,
+		"queryStrategy":       qs,
+		"disableCache":        d.DisableCache,
+		"serveStale":          !d.DisableCache,
+		"enableParallelQuery": true,
 	}
 	hosts := map[string]any{
 		"cloudflare-dns.com": []string{"1.1.1.1", "1.0.0.1"},
@@ -948,6 +971,14 @@ func buildRouting(r types.RoutingConfig, d types.DnsConfig) map[string]any {
 			"outboundTag": "direct",
 		})
 	}
+	if isThrottledDomesticDNS("", domesticHost, domesticIP) && remoteIP != "77.88.8.8" {
+		rules = append(rules, map[string]any{
+			"type":        "field",
+			"ip":          []string{"77.88.8.8"},
+			"port":        "53",
+			"outboundTag": "direct",
+		})
+	}
 
 	for _, rule := range r.Rules {
 		val := formatXrayRuleValue(rule)
@@ -989,6 +1020,7 @@ func buildRouting(r types.RoutingConfig, d types.DnsConfig) map[string]any {
 
 	return map[string]any{
 		"domainStrategy": strategy,
+		"domainMatcher":  "hybrid",
 		"rules":          rules,
 	}
 }
@@ -1105,11 +1137,11 @@ func injectStatsAndPolicy(cfg map[string]any) {
 	cfg["policy"] = map[string]any{
 		"levels": map[string]any{
 			"0": map[string]any{
-				"handshake":    4,
-				"connIdle":     180,
-				"uplinkOnly":   1,
-				"downlinkOnly": 1,
-				"bufferSize":   4096,
+				"handshake":    6,
+				"connIdle":     300,
+				"uplinkOnly":   2,
+				"downlinkOnly": 5,
+				"bufferSize":   512,
 			},
 		},
 		"system": map[string]any{

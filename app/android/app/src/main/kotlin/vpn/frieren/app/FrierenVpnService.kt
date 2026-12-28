@@ -327,6 +327,7 @@ class FrierenVpnService : VpnService(), CoreCallback {
 
         val tunObj = req.optJSONObject("tun") ?: JSONObject()
         tunObj.put("fd", fd)
+        tunObj.put("mtu", 1280)
         req.put("tun", tunObj)
 
         isTunnelActive = true
