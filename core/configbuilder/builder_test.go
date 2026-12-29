@@ -325,8 +325,8 @@ func TestBuildXrayConfigRemoteAndDomesticDoHAndPins(t *testing.T) {
 	}
 
 	dnsCfg := cfg["dns"].(map[string]any)
-	if dnsCfg["serveStale"] != true || dnsCfg["enableParallelQuery"] != true {
-		t.Fatalf("expected serveStale=true and enableParallelQuery=true, got %+v", dnsCfg)
+	if dnsCfg["serveStale"] != true || dnsCfg["enableParallelQuery"] != false || dnsCfg["disableFallbackIfMatch"] != true {
+		t.Fatalf("expected serveStale=true, enableParallelQuery=false, disableFallbackIfMatch=true, got %+v", dnsCfg)
 	}
 	servers := dnsCfg["servers"].([]any)
 	remoteSrv := servers[0].(map[string]any)
@@ -334,12 +334,12 @@ func TestBuildXrayConfigRemoteAndDomesticDoHAndPins(t *testing.T) {
 		t.Fatalf("expected remote DoH server first with 3000ms timeout, got %+v", servers[0])
 	}
 	fastDomSrv := servers[1].(map[string]any)
-	if fastDomSrv["address"] != "77.88.8.8" || fastDomSrv["timeoutMs"].(float64) != 2000 {
-		t.Fatalf("expected fast 77.88.8.8 ahead of throttled Quad9, got %+v", servers[1])
+	if fastDomSrv["address"] != "77.88.8.8" || fastDomSrv["timeoutMs"].(float64) != 2000 || fastDomSrv["skipFallback"] != true {
+		t.Fatalf("expected fast 77.88.8.8 with skipFallback=true ahead of throttled Quad9, got %+v", servers[1])
 	}
 	domSrv := servers[2].(map[string]any)
-	if domSrv["address"] != "https://dns10.quad9.net/dns-query" {
-		t.Fatalf("expected domestic DoH URL as fallback, got %v", domSrv["address"])
+	if domSrv["address"] != "https://dns10.quad9.net/dns-query" || domSrv["skipFallback"] != true {
+		t.Fatalf("expected domestic DoH URL with skipFallback=true as fallback, got %+v", domSrv)
 	}
 	// Verify sniffing routeOnly=true when FakeDNS is off
 	socksIn := cfg["inbounds"].([]any)[0].(map[string]any)
@@ -402,6 +402,28 @@ func TestBuildXrayConfigRemoteAndDomesticDoHAndPins(t *testing.T) {
 	dotAddr, _, dotIP := resolveDnsEndpoint("DoT", "tls://dns.quad9.net", "9.9.9.9", "", "77.88.8.8")
 	if dotAddr != "9.9.9.9" || dotIP != "9.9.9.9" {
 		t.Fatalf("expected DoT fallback to IP 9.9.9.9, got addr=%q ip=%q", dotAddr, dotIP)
+	}
+
+	// Verify mismatched default RemoteDNSIP never poisons known DoH hosts (e.g. Yandex DoH)
+	yandexDNS := buildDNS(types.DnsConfig{
+		RemoteType:     "DoH",
+		RemoteDomain:   "https://common.dot.dns.yandex.net/dns-query",
+		RemoteIP:       "1.1.1.1",
+		DomesticType:   "DoH",
+		DomesticDomain: "https://common.dot.dns.yandex.net/dns-query",
+		DomesticIP:     "149.112.112.10",
+	}, types.RoutingConfig{
+		GlobalProxy: true,
+		Rules:       []types.RoutingRule{{Type: "domain_suffix", Value: "ru", Action: "direct"}},
+	}, "prefer_v4")
+	yHosts := yandexDNS["hosts"].(map[string]any)
+	yIPs := yHosts["common.dot.dns.yandex.net"].([]string)
+	if len(yIPs) == 0 || yIPs[0] != "77.88.8.8" {
+		t.Fatalf("expected authoritative Yandex DoH host 77.88.8.8, got %v", yIPs)
+	}
+	yServers := yandexDNS["servers"].([]any)
+	if len(yServers) < 2 || yServers[1].(map[string]any)["address"] != "77.88.8.8" || yServers[1].(map[string]any)["skipFallback"] != true {
+		t.Fatalf("expected fast UDP 77.88.8.8 with skipFallback ahead of Yandex DoH, got %+v", yServers)
 	}
 }
 

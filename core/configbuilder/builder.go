@@ -766,11 +766,21 @@ func resolveDnsEndpoint(dnsType, domain, ip, defaultDomain, defaultIP string) (a
 	return target, "", target
 }
 
+var knownDoHHosts = map[string][]string{
+	"cloudflare-dns.com":        {"1.1.1.1", "1.0.0.1"},
+	"dns.google":                {"8.8.8.8", "8.8.4.4"},
+	"common.dot.dns.yandex.net": {"77.88.8.8", "77.88.8.1"},
+	"dns.quad9.net":             {"9.9.9.9", "149.112.112.112"},
+	"dns10.quad9.net":           {"149.112.112.10", "9.9.9.10"},
+}
+
 func isThrottledDomesticDNS(addr, host, ip string) bool {
 	lowerAddr := strings.ToLower(addr)
 	lowerHost := strings.ToLower(host)
 	return strings.Contains(lowerAddr, "quad9.net") ||
 		strings.Contains(lowerHost, "quad9.net") ||
+		strings.Contains(lowerAddr, "common.dot.dns.yandex.net") ||
+		strings.Contains(lowerHost, "common.dot.dns.yandex.net") ||
 		ip == "149.112.112.10" || ip == "149.112.112.112" || ip == "9.9.9.9" || ip == "9.9.9.10"
 }
 
@@ -829,57 +839,65 @@ func buildDNS(d types.DnsConfig, r types.RoutingConfig, ipv6Mode string) map[str
 		directDomains = []string{"geosite:private"}
 	}
 	if len(directDomains) > 0 {
-		// Quad9 (149.112.112.10 / dns10.quad9.net) is heavily throttled/dropped by TSPU in RU,
-		// causing 10-15s stalls on direct .ru sites. Put fast Yandex DNS (77.88.8.8) first.
+		// Quad9 and Yandex DoH (common.dot.dns.yandex.net) frequently stall or time out on
+		// mobile/TSPU links. Put fast plain-UDP Yandex DNS (77.88.8.8) first and mark
+		// domain-scoped servers skipFallback=true so foreign domains never hit domestic DNS.
 		if isThrottledDomesticDNS(domesticAddr, domesticHost, domesticIP) {
 			servers = append(servers, map[string]any{
 				"address":       "77.88.8.8",
 				"domains":       directDomains,
+				"skipFallback":  true,
 				"timeoutMs":     2000,
 				"queryStrategy": qs,
 			})
 		}
-		servers = append(servers, map[string]any{
-			"address":       domesticAddr,
-			"domains":       directDomains,
-			"timeoutMs":     2000,
-			"queryStrategy": qs,
-		})
+		if domesticAddr != "77.88.8.8" || !isThrottledDomesticDNS(domesticAddr, domesticHost, domesticIP) {
+			servers = append(servers, map[string]any{
+				"address":       domesticAddr,
+				"domains":       directDomains,
+				"skipFallback":  true,
+				"timeoutMs":     2000,
+				"queryStrategy": qs,
+			})
+		}
 	}
 
 	dnsCfg := map[string]any{
-		"servers":             servers,
-		"queryStrategy":       qs,
-		"disableCache":        d.DisableCache,
-		"serveStale":          !d.DisableCache,
-		"enableParallelQuery": true,
+		"servers":                servers,
+		"queryStrategy":          qs,
+		"disableCache":           d.DisableCache,
+		"serveStale":             !d.DisableCache,
+		"disableFallbackIfMatch": true,
+		"enableParallelQuery":    false,
 	}
-	hosts := map[string]any{
-		"cloudflare-dns.com": []string{"1.1.1.1", "1.0.0.1"},
-		"dns.google":         []string{"8.8.8.8", "8.8.4.4"},
+	hosts := map[string]any{}
+	for k, v := range knownDoHHosts {
+		cp := make([]string, len(v))
+		copy(cp, v)
+		hosts[k] = cp
 	}
 	// Apply pre-resolved hosts first, then keep explicit DNS IPs authoritative so
-	// ISP DNS responses can never poison DoH endpoints like cloudflare-dns.com.
+	// ISP DNS responses can never poison DoH endpoints like cloudflare-dns.com or Yandex DoH.
 	for k, ips := range d.ResolvedHosts {
 		if len(ips) == 0 {
 			continue
 		}
-		if _, isStaticDefault := hosts[k]; isStaticDefault {
+		if _, isStaticDefault := knownDoHHosts[strings.ToLower(k)]; isStaticDefault {
 			continue
 		}
 		hosts[k] = ips
 	}
+	// Never let a mismatched default RemoteDNSIP/DomesticDNSIP overwrite a known DoH host
+	// (e.g. common.dot.dns.yandex.net + RemoteDNSIP=1.1.1.1 would send Yandex SNI to Cloudflare).
 	if remoteHost != "" && net.ParseIP(remoteIP) != nil {
-		if strings.EqualFold(remoteHost, "cloudflare-dns.com") && remoteIP == "1.1.1.1" {
-			hosts[remoteHost] = []string{"1.1.1.1", "1.0.0.1"}
-		} else if strings.EqualFold(remoteHost, "dns.google") && remoteIP == "8.8.8.8" {
-			hosts[remoteHost] = []string{"8.8.8.8", "8.8.4.4"}
-		} else {
+		if _, isKnown := knownDoHHosts[strings.ToLower(remoteHost)]; !isKnown {
 			hosts[remoteHost] = []string{remoteIP}
 		}
 	}
 	if domesticHost != "" && net.ParseIP(domesticIP) != nil {
-		hosts[domesticHost] = []string{domesticIP}
+		if _, isKnown := knownDoHHosts[strings.ToLower(domesticHost)]; !isKnown {
+			hosts[domesticHost] = []string{domesticIP}
+		}
 	}
 	for k, v := range d.Hosts {
 		if strings.Contains(v, ",") {
