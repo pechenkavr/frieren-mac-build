@@ -195,3 +195,22 @@ flutter run -d windows
 flutter build apk --debug
 flutter build apk --release
 ```
+
+---
+
+## 8. Актуальные релизы `v1.0.42` – `v1.0.44` (26–29.12.2026)
+
+- **`v1.0.42` (совместимость подписок и настроек):**
+  - Гибкий `HappRoutingProfile.UnmarshalJSON`, обработка `Routing-Enable`, `url.PathUnescape` для Base64 `+`, `#`-комментариев в теле подписки, проброс `FullXrayJSON`, защита от HTML/JSON-ошибок.
+  - Улучшен парсинг `trojan` с `:` в пароле, регистронезависимых схем `VMESS://`, WireGuard (`AllowedIPs`, multi-peer), Clash YAML транспортов, sing-box массивов `host`/`spider_x`, гарды для Fragment/Mux.
+  - Починены `DomesticDNSDomain` end-to-end, `RouteOrder` в SQLite (`version: 4`), и открытие приложения по долгому нажатию на Android QS Tile (`QS_TILE_PREFERENCES`).
+- **`v1.0.43` (производительность маршрутизации и TUN):**
+  - Исправлен баг `UseIPv4v6` (Xray принимает только `UseIP`/`UseIPv4`/`UseIPv6`/`UseSys`) → строго `UseIPv4` при `prefer_v4`/`disable`.
+  - Включены `serveStale: true`, `domainMatcher: "hybrid"`, `sniffing.routeOnly: !useFakeDNS` (исправляет лишние DNS-запросы и проблемы с IP-pinned потоками Telegram MTProto).
+  - Согласован Android MTU `1280` (`FrierenVpnService.kt` + `t2s_safe.go`), настроены `policy.levels.0` (`bufferSize: 512`, `uplinkOnly: 2`, `downlinkOnly: 5`, `connIdle: 300`, `handshake: 6`) и gVisor TCP SACK / ranged buffers.
+- **`v1.0.44` (`1.0.44+253`, фикс спама ошибок Xray DNS):**
+  - В `core/configbuilder/builder.go` добавлен защищённый словарь `knownDoHHosts` (`cloudflare-dns.com`, `dns.google`, `common.dot.dns.yandex.net`, `dns.quad9.net`, `dns10.quad9.net`) — дефолтный `RemoteDNSIP`/`DomesticDNSIP` больше не перезаписывает IP известных DoH-хостов (например, `common.dot.dns.yandex.net` не отравляется адресом `1.1.1.1` или `149.112.112.10`).
+  - В `buildDNS` для всех domain-scoped domestic-серверов выставлен `skipFallback: true`, добавлены `disableFallbackIfMatch: true` и `enableParallelQuery: false` (устраняет попадание иностранных доменов в Yandex/Quad9 DNS и параллельные таймауты `context deadline exceeded` в логах при сохранении `serveStale: true`).
+  - Для `common.dot.dns.yandex.net` (как и для Quad9) в приоритет ставится быстрый UDP `77.88.8.8` с прямым пином в `buildRouting`.
+  - Версия обновлена в `app/pubspec.yaml`, `app_update_service.dart`, `.gitea/workflows/release-build.yml`, `.github/workflows/build-windows.yml`, `.github/workflows/build-macos.yml`.
+  - Все тесты `go test ./...` в `core/` пройдены (включая регрессионный тест на защиту `common.dot.dns.yandex.net`).
