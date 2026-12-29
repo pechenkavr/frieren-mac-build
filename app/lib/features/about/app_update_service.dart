@@ -8,7 +8,7 @@ import 'package:http/http.dart' as http;
 abstract final class FrierenAppMeta {
   static const String appVersion = String.fromEnvironment(
     'FRIEREN_APP_VERSION',
-    defaultValue: '1.0.43',
+    defaultValue: '1.0.44',
   );
   static const int appBuild = int.fromEnvironment(
     'FRIEREN_APP_BUILD',
