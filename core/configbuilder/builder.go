@@ -54,6 +54,7 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 		directDomainStrategy = "UseIP"
 	}
 
+	isTunMode := req.TunnelMode == types.TunnelModeTun || req.TunnelMode == types.TunnelModeXrayTun
 	// Apply Fragment via sockopt.dialerProxy -> fragment-out when enabled
 	// (skip UDP-only protocols and nodes carrying their own finalmask config).
 	var outbounds []any
@@ -62,7 +63,7 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 		setOutboundSockopt(proxyOutbound, "", directDomainStrategy, "fragment")
 	} else {
 		ds := ""
-		if req.TunnelMode == types.TunnelModeTun || req.Tun.OutboundInterface != "" {
+		if isTunMode || req.Tun.OutboundInterface != "" {
 			ds = directDomainStrategy
 		}
 		setOutboundSockopt(proxyOutbound, req.Tun.OutboundInterface, ds, "")
@@ -120,7 +121,7 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 			"tcpNoDelay": true,
 			"mark":       255,
 		}
-		if req.TunnelMode == types.TunnelModeTun {
+		if isTunMode {
 			fragSockopt["domainStrategy"] = directDomainStrategy
 			if req.Tun.OutboundInterface != "" {
 				fragSockopt["interface"] = req.Tun.OutboundInterface
@@ -180,6 +181,23 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 			"protocol": "http",
 			"sniffing": sniffing,
 		},
+	}
+	if req.TunnelMode == types.TunnelModeXrayTun {
+		ifName := nonEmpty(req.Tun.InterfaceName, "FrierenTUN")
+		mtu := req.Tun.MTU
+		if mtu <= 0 {
+			mtu = 1500
+		}
+		inbounds = append(inbounds, map[string]any{
+			"tag":      "tun-in",
+			"port":     0,
+			"protocol": "tun",
+			"settings": map[string]any{
+				"name": ifName,
+				"MTU":  mtu,
+			},
+			"sniffing": sniffing,
+		})
 	}
 
 	cfg := map[string]any{

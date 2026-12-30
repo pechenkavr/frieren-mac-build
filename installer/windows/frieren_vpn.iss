@@ -24,6 +24,7 @@ PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=..\..\app\assets\icons\app_icon.ico
+UninstallDisplayIcon={app}\frieren_vpn.exe
 CloseApplications=yes
 CloseApplicationsFilter=*.exe
 RestartApplications=no

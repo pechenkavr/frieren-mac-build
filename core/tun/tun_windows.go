@@ -163,7 +163,16 @@ func configurePlatformTun(ifName string, cfg types.StartRequest, onLog func(leve
 	}
 
 	_ = hiddenCmd("ipconfig", "/flushdns").Run()
-	logf("info", "TUN маршруты применены (%s idx=%s, ip=%s/30, dns=%s)", ifName, tunIdx, tunLocalIP, tunGateway)
+
+	// Capture IPv6 default routes inside WinTUN (preventing ChatGPT/game IPv6 leaks on Russian ISPs).
+	_ = hiddenCmd("netsh", "interface", "ipv6", "add", "address",
+		"interface="+ifName, "address=fdfe:dcba:9876::1/126", "store=active").Run()
+	_ = hiddenCmd("netsh", "interface", "ipv6", "add", "route",
+		"prefix=::/1", "interface="+ifName, "metric=5", "store=active").Run()
+	_ = hiddenCmd("netsh", "interface", "ipv6", "add", "route",
+		"prefix=8000::/1", "interface="+ifName, "metric=5", "store=active").Run()
+
+	logf("info", "TUN маршруты применены (%s idx=%s, ip=%s/30, dns=%s, ipv6=protected)", ifName, tunIdx, tunLocalIP, tunGateway)
 	return nil
 }
 
@@ -228,6 +237,10 @@ func deleteTunRoutes(ifName, tunIdx string, bypass []string) {
 		for _, prefix := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
 			_ = hiddenCmd("netsh", "interface", "ipv4", "delete", "route",
 				prefix, name, tunGateway).Run()
+		}
+		for _, prefix := range []string{"::/1", "8000::/1"} {
+			_ = hiddenCmd("netsh", "interface", "ipv6", "delete", "route",
+				prefix, name).Run()
 		}
 	}
 	for _, ip := range bypass {

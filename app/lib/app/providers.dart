@@ -249,6 +249,80 @@ final vpnStatusProvider = StreamProvider<VpnStatusDto>((ref) async* {
   yield* backend.watchState();
 });
 
+final exitIpProvider =
+    StateNotifierProvider<ExitIpNotifier, AsyncValue<String?>>((ref) {
+  return ExitIpNotifier(ref);
+});
+
+class ExitIpNotifier extends StateNotifier<AsyncValue<String?>> {
+  final Ref _ref;
+  String? _lastSessionKey;
+  int _reqSeq = 0;
+
+  ExitIpNotifier(this._ref) : super(const AsyncValue.data(null)) {
+    _ref.listen<AsyncValue<VpnStatusDto>>(vpnStatusProvider, (_, next) {
+      final st = next.valueOrNull;
+      if (st == null || st.state != VpnConnectionState.connected) {
+        _lastSessionKey = null;
+        _reqSeq++;
+        if (state.valueOrNull != null || state.isLoading) {
+          state = const AsyncValue.data(null);
+        }
+        return;
+      }
+      final key = '${st.nodeId}:${st.connectedAt}:${st.tunnelMode}';
+      if (key == _lastSessionKey) return;
+      _lastSessionKey = key;
+      unawaited(refresh(httpPort: st.httpPort));
+    }, fireImmediately: true);
+  }
+
+  Future<void> refresh({int? httpPort}) async {
+    final seq = ++_reqSeq;
+    final st = _ref.read(vpnStatusProvider).valueOrNull;
+    if (st == null || st.state != VpnConnectionState.connected) {
+      state = const AsyncValue.data(null);
+      return;
+    }
+    state = const AsyncValue.loading();
+    final port = httpPort ?? st.httpPort ?? 10809;
+    final ip = await _fetchIpViaProxy(port);
+    if (!mounted || seq != _reqSeq) return;
+    state = AsyncValue.data(ip);
+  }
+
+  Future<String?> _fetchIpViaProxy(int httpPort) async {
+    const endpoints = [
+      'https://api.ipify.org?format=text',
+      'https://ifconfig.me/ip',
+      'https://icanhazip.com',
+    ];
+    for (final raw in endpoints) {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 5)
+        ..findProxy = (_) => 'PROXY 127.0.0.1:$httpPort';
+      try {
+        final req =
+            await client.getUrl(Uri.parse(raw)).timeout(const Duration(seconds: 6));
+        req.headers.set('User-Agent', 'FrierenVPN/1.0');
+        final resp = await req.close().timeout(const Duration(seconds: 6));
+        if (resp.statusCode == 200) {
+          final body = (await resp.transform(utf8.decoder).join()).trim();
+          final candidate = body.split(RegExp(r'\s+')).first.trim();
+          if (InternetAddress.tryParse(candidate) != null) {
+            return candidate;
+          }
+        }
+      } catch (_) {
+        // try next endpoint
+      } finally {
+        client.close(force: true);
+      }
+    }
+    return null;
+  }
+}
+
 final lastTrafficStatsProvider = StateProvider<TrafficStatsDto>((ref) {
   return const TrafficStatsDto();
 });
@@ -1048,6 +1122,24 @@ class VpnController {
       if (a != b) return a > b;
     }
     return false;
+  }
+
+  Future<void> pingSingleNode(int nodeId) async {
+    final node = await _db.getNodeById(nodeId);
+    if (node == null) return;
+    final settings = await _db.getSettings();
+    try {
+      final results = await _backend
+          .pingBatch(
+            pingType: settings.pingType,
+            testUrl: settings.pingTestUrl,
+            nodes: [node],
+            allowInsecure: settings.allowInsecure,
+          )
+          .timeout(const Duration(seconds: 15));
+      await _db.updateNodePings(results, settings.pingType);
+      _ref.invalidate(allNodesProvider);
+    } catch (_) {}
   }
 
   Future<void> pingSubscription(int subId) async {

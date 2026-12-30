@@ -100,8 +100,14 @@ func DetectConflicts(frierenActive bool) types.ConflictReport {
 			enabled, _, errEn := k.GetIntegerValue("ProxyEnable")
 			srv, _, errSrv := k.GetStringValue("ProxyServer")
 			_ = k.Close()
-			if errEn == nil && enabled == 1 && errSrv == nil && strings.TrimSpace(srv) != "" {
-				rep.ProxyServer = strings.TrimSpace(srv)
+			trimmed := strings.TrimSpace(srv)
+			if errEn == nil && enabled == 1 && errSrv == nil && trimmed != "" {
+				// Ignore FrierenVPN's own leftover local proxy ports (10808/10809) — clean them instead of warning.
+				if trimmed == "127.0.0.1:10809" || trimmed == "127.0.0.1:10808" {
+					_ = Disable()
+				} else {
+					rep.ProxyServer = trimmed
+				}
 			}
 		}
 	}

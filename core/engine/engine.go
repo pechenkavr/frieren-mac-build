@@ -238,7 +238,8 @@ func (e *Engine) Start(req types.StartRequest) error {
 
 	e.ensureGeoAssetsLocked(&req)
 
-	if req.TunnelMode == types.TunnelModeTun {
+	isTunMode := req.TunnelMode == types.TunnelModeTun || req.TunnelMode == types.TunnelModeXrayTun
+	if isTunMode {
 		if req.Tun.FD <= 0 && req.Tun.OutboundInterface == "" {
 			if det, ok := e.tun.(OutboundInterfaceDetector); ok {
 				if physIf := det.DetectOutboundInterface(); physIf != "" {
@@ -249,6 +250,8 @@ func (e *Engine) Start(req types.StartRequest) error {
 				}
 			}
 		}
+		e.preResolveTunHostsLocked(startCtx, &req)
+	} else if req.TunnelMode == types.TunnelModeSystemProxy {
 		e.preResolveTunHostsLocked(startCtx, &req)
 	}
 
@@ -307,6 +310,18 @@ func (e *Engine) Start(req types.StartRequest) error {
 			_ = inst.Close()
 			e.emitErrorLocked("SYSPROXY_ERROR", err.Error())
 			return err
+		}
+	} else if req.TunnelMode == types.TunnelModeXrayTun && e.tun != nil {
+		_ = sysproxy.DisableIfLocal()
+		type nativeTunConfigurator interface {
+			ConfigureOnly(cfg types.StartRequest) error
+		}
+		if cfgOnly, ok := e.tun.(nativeTunConfigurator); ok {
+			if err := cfgOnly.ConfigureOnly(req); err != nil {
+				_ = inst.Close()
+				e.emitErrorLocked("TUN_START_ERROR", err.Error())
+				return err
+			}
 		}
 	} else if req.TunnelMode == types.TunnelModeTun && e.tun != nil {
 		_ = sysproxy.DisableIfLocal()

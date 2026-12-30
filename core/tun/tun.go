@@ -88,6 +88,43 @@ func (b *Bridge) Start(cfg types.StartRequest) error {
 	return nil
 }
 
+// ConfigureOnly configures OS-level IP, DNS, bypass, and default routes on an existing
+// TUN adapter created natively by Xray-core (xray_tun mode) without starting tun2socks.
+func (b *Bridge) ConfigureOnly(cfg types.StartRequest) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if b.running {
+		b.stopLocked()
+	}
+
+	ifName := cfg.Tun.InterfaceName
+	if ifName == "" {
+		switch runtime.GOOS {
+		case "darwin":
+			ifName = "utun"
+		case "linux":
+			ifName = "frieren0"
+		default:
+			ifName = "FrierenTUN"
+		}
+	}
+
+	if cfg.Tun.FD <= 0 {
+		if err := configurePlatformTun(ifName, cfg, b.onLog); err != nil {
+			return fmt.Errorf("configure native Xray TUN: %w", err)
+		}
+	}
+
+	b.ifName = ifName
+	b.t2sInst = nil
+	b.running = true
+	if b.onLog != nil {
+		b.onLog("info", "tun", fmt.Sprintf("Xray Native TUN настроен (device=%s, Full-Cone UDP)", ifName))
+	}
+	return nil
+}
+
 // Stop stops the tun2socks engine and cleans up OS routes if created.
 func (b *Bridge) Stop() error {
 	b.mu.Lock()

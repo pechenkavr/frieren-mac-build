@@ -23,6 +23,7 @@ type TunnelMode string
 
 const (
 	TunnelModeTun         TunnelMode = "tun"
+	TunnelModeXrayTun     TunnelMode = "xray_tun"
 	TunnelModeSystemProxy TunnelMode = "system_proxy"
 )
 

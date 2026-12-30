@@ -37,6 +37,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   bool _pinging = false;
   final Set<int> _refreshingSubIds = {};
   final Set<int> _pingingSubIds = {};
+  final Set<int> _pingingNodeIds = {};
   final Set<int> _collapsedSubIds = {};
   String _search = '';
   Timer? _sessionTimer;
@@ -146,6 +147,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       await ref.read(vpnControllerProvider).pingSubscription(sub.id);
     } finally {
       if (mounted) setState(() => _pingingSubIds.remove(sub.id));
+    }
+  }
+
+  Future<void> _pingSingleNode(ServerNodeModel node) async {
+    if (_pingingNodeIds.contains(node.id)) return;
+    setState(() => _pingingNodeIds.add(node.id));
+    try {
+      await ref.read(vpnControllerProvider).pingSingleNode(node.id);
+    } finally {
+      if (mounted) setState(() => _pingingNodeIds.remove(node.id));
+    }
+  }
+
+  Future<void> _switchTunnelMode(String mode, bool isConnected) async {
+    await ref.read(settingsProvider.notifier).update({'tunnel_mode': mode});
+    if (isConnected && !_busy) {
+      setState(() => _busy = true);
+      try {
+        await ref.read(vpnControllerProvider).connectSelected();
+      } catch (_) {
+      } finally {
+        if (mounted) setState(() => _busy = false);
+      }
     }
   }
 
@@ -431,14 +455,78 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                   fontSize: 13,
                                 ),
                               ),
-                              Text(
-                                activeNode == null
-                                    ? sStr.importSubHint
-                                    : '${activeNode.protocol.toUpperCase()} • ${activeNode.address}:${activeNode.port}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                    fontSize: 11, color: tokens.mutedText),
+                              Builder(
+                                builder: (ctx) {
+                                  final exitIpAsync = ref.watch(exitIpProvider);
+                                  final exitIp = exitIpAsync.valueOrNull;
+                                  final baseMeta = activeNode == null
+                                      ? sStr.importSubHint
+                                      : '${activeNode.protocol.toUpperCase()} • ${activeNode.address}:${activeNode.port}';
+                                  if (!isConnected) {
+                                    return Text(
+                                      baseMeta,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                          fontSize: 11, color: tokens.mutedText),
+                                    );
+                                  }
+                                  final ipLabel = exitIp != null
+                                      ? 'IP: $exitIp'
+                                      : (exitIpAsync.isLoading
+                                          ? (sStr.isEn
+                                              ? 'Detecting IP...'
+                                              : 'Определяю IP...')
+                                          : baseMeta);
+                                  return GestureDetector(
+                                    onTap: exitIp != null
+                                        ? () {
+                                            Clipboard.setData(
+                                                ClipboardData(text: exitIp));
+                                            ref
+                                                .read(processBannerProvider
+                                                    .notifier)
+                                                .complete(sStr.isEn
+                                                    ? 'IP copied: $exitIp'
+                                                    : 'IP скопирован: $exitIp');
+                                          }
+                                        : () => ref
+                                            .read(exitIpProvider.notifier)
+                                            .refresh(),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            '${activeNode?.protocol.toUpperCase() ?? ''} • $ipLabel',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontFamily: exitIp != null
+                                                  ? 'monospace'
+                                                  : null,
+                                              fontSize: 11,
+                                              color: exitIp != null
+                                                  ? tokens.livePulse
+                                                  : tokens.mutedText,
+                                              fontWeight: exitIp != null
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w400,
+                                            ),
+                                          ),
+                                        ),
+                                        if (exitIp != null) ...[
+                                          const SizedBox(width: 4),
+                                          Icon(
+                                            Icons.copy_rounded,
+                                            size: 11,
+                                            color: tokens.mutedText,
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  );
+                                },
                               ),
                             ],
                           ),
@@ -524,10 +612,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   serverLabel: activeNode == null
                       ? 'Node'
                       : formatServerDisplayName(activeNode.name),
-                  modeLabel:
-                      (settings?.tunnelMode ?? 'tun') == 'system_proxy'
-                          ? 'Proxy'
-                          : 'TUN',
+                  modeLabel: switch (settings?.tunnelMode ?? 'tun') {
+                    'system_proxy' => 'Proxy',
+                    'xray_tun' => 'Xray TUN',
+                    _ => 'TUN',
+                  },
                   isEn: sStr.isEn,
                 ),
 
@@ -536,15 +625,25 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     Platform.isMacOS) ...[
                   const SizedBox(height: 8),
                   MotionSegmentedBar(
-                    labels: const ['TUN', 'Proxy'],
-                    icons: const [Icons.lan_rounded, Icons.http_rounded],
-                    selectedIndex:
-                        (settings?.tunnelMode ?? 'tun') == 'system_proxy'
-                            ? 1
-                            : 0,
-                    onChanged: (idx) => ref
-                        .read(settingsProvider.notifier)
-                        .update({'tunnel_mode': idx == 1 ? 'system_proxy' : 'tun'}),
+                    labels: const ['TUN', 'Xray TUN', 'Proxy'],
+                    icons: const [
+                      Icons.lan_rounded,
+                      Icons.bolt_rounded,
+                      Icons.http_rounded,
+                    ],
+                    selectedIndex: switch (settings?.tunnelMode ?? 'tun') {
+                      'xray_tun' => 1,
+                      'system_proxy' => 2,
+                      _ => 0,
+                    },
+                    onChanged: (idx) {
+                      final nextMode = switch (idx) {
+                        1 => 'xray_tun',
+                        2 => 'system_proxy',
+                        _ => 'tun',
+                      };
+                      _switchTunnelMode(nextMode, isConnected);
+                    },
                   ),
                 ],
 
@@ -944,11 +1043,81 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                                 ],
                                               ),
                                             ),
-                                            if (n.lastPingMs != null)
-                                              _PingPill(
-                                                ms: n.lastPingMs!,
-                                                display: pingDisplay,
+                                            Tooltip(
+                                              message: sStr.isEn
+                                                  ? 'Ping server'
+                                                  : 'Пинг сервера',
+                                              child: InkWell(
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                onTap: () => _pingSingleNode(n),
+                                                child: _pingingNodeIds
+                                                        .contains(n.id)
+                                                    ? Container(
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .symmetric(
+                                                                horizontal: 9,
+                                                                vertical: 4),
+                                                        decoration:
+                                                            BoxDecoration(
+                                                          color: tokens
+                                                              .subtleSurface,
+                                                          borderRadius:
+                                                              BorderRadius
+                                                                  .circular(8),
+                                                          border: Border.all(
+                                                            color: tokens
+                                                                .cardBorder,
+                                                          ),
+                                                        ),
+                                                        child: const SizedBox(
+                                                          width: 12,
+                                                          height: 12,
+                                                          child:
+                                                              CircularProgressIndicator(
+                                                            strokeWidth: 1.6,
+                                                          ),
+                                                        ),
+                                                      )
+                                                    : (n.lastPingMs != null
+                                                        ? _PingPill(
+                                                            ms: n.lastPingMs!,
+                                                            display:
+                                                                pingDisplay,
+                                                          )
+                                                        : Container(
+                                                            padding:
+                                                                const EdgeInsets
+                                                                    .symmetric(
+                                                                    horizontal:
+                                                                        8,
+                                                                    vertical:
+                                                                        4),
+                                                            decoration:
+                                                                BoxDecoration(
+                                                              color: tokens
+                                                                  .subtleSurface,
+                                                              borderRadius:
+                                                                  BorderRadius
+                                                                      .circular(
+                                                                          8),
+                                                              border:
+                                                                  Border.all(
+                                                                color: tokens
+                                                                    .cardBorder,
+                                                              ),
+                                                            ),
+                                                            child: Icon(
+                                                              Icons
+                                                                  .speed_rounded,
+                                                              size: 13,
+                                                              color: tokens
+                                                                  .mutedText,
+                                                            ),
+                                                          )),
                                               ),
+                                            ),
                                             if (isSel) ...[
                                               const SizedBox(width: 8),
                                               Icon(

@@ -209,19 +209,37 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
               ),
             ),
             const SizedBox(width: 6),
-            IconButton.outlined(
-              tooltip: websiteUrl,
-              style: IconButton.styleFrom(
-                padding: const EdgeInsets.all(7),
-                minimumSize: const Size(34, 34),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                side: BorderSide(color: tokens.cardBorder),
-                shape: RoundedRectangleBorder(
+            MotionPressScale(
+              pressedScale: 0.94,
+              onTap: () => _openWebsite(ref, sStr),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+                decoration: BoxDecoration(
+                  color: tokens.subtleSurface,
                   borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: tokens.cardBorder),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.public_rounded,
+                      size: 14,
+                      color: tokens.mutedText,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      sStr.isEn ? 'Site' : 'Сайт',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Theme.of(context).colorScheme.onSurface,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              onPressed: () => _openWebsite(ref, sStr),
-              icon: Icon(Icons.public_rounded, size: 16, color: tokens.mutedText),
             ),
             const SizedBox(width: 6),
             MotionPressScale(
@@ -341,18 +359,19 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
               ),
               const SizedBox(width: 8),
               Expanded(
-                flex: 2,
+                flex: 3,
                 child: OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    side: BorderSide(color: tokens.cardBorder),
                   ),
                   onPressed: () => _openWebsite(ref, sStr),
-                  icon: Icon(Icons.public_rounded, size: 15, color: tokens.mutedText),
-                  label: Text(
-                    sStr.isEn ? 'Website' : 'Сайт',
+                  icon: Icon(Icons.public_rounded, size: 15, color: Theme.of(context).colorScheme.onSurface),
+                  label: const Text(
+                    'site.frieren.lol',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: tokens.mutedText),
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                   ),
                 ),
               ),

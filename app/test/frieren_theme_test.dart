@@ -221,7 +221,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('@FrierenVPN_bot'), findsOneWidget);
-    expect(find.text('Сайт'), findsOneWidget);
+    expect(find.text('site.frieren.lol'), findsOneWidget);
 
     await tester.pumpWidget(
       ProviderScope(

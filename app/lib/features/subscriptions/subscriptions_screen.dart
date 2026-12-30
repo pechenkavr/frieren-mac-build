@@ -410,6 +410,7 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                       tokens: tokens,
                       isPinging: _pingingSubIds.contains(sub.id),
                       isRefreshing: _refreshingSubIds.contains(sub.id),
+                      initiallyExpanded: subs.length == 1,
                       onPing: () => _pingSub(sub),
                       onRefresh: sub.url == null ? null : () => _refreshSub(sub),
                       onDelete: () => ref
@@ -443,6 +444,7 @@ class _SubscriptionCard extends StatelessWidget {
   final FrierenThemeTokens tokens;
   final bool isPinging;
   final bool isRefreshing;
+  final bool initiallyExpanded;
   final VoidCallback? onPing;
   final VoidCallback? onRefresh;
   final Future<void> Function() onDelete;
@@ -456,6 +458,7 @@ class _SubscriptionCard extends StatelessWidget {
     required this.tokens,
     this.isPinging = false,
     this.isRefreshing = false,
+    this.initiallyExpanded = false,
     this.onPing,
     this.onRefresh,
     required this.onDelete,
@@ -490,8 +493,10 @@ class _SubscriptionCard extends StatelessWidget {
     final isCompact = MediaQuery.of(context).size.width < 560;
 
     return Card(
+      key: ValueKey('sub_card_${sub.id}'),
       child: ExpansionTile(
-        initiallyExpanded: true,
+        key: PageStorageKey<String>('sub_expand_${sub.id}'),
+        initiallyExpanded: initiallyExpanded,
         controlAffinity: ListTileControlAffinity.leading,
         shape: const Border(),
         title: Row(
