@@ -131,15 +131,21 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
         const VpnStatusDto(state: VpnConnectionState.disconnected);
     final subList = subs ?? ref.read(subscriptionsProvider).valueOrNull ?? [];
     final nodeList = nodes ?? ref.read(allNodesProvider).valueOrNull ?? [];
-    final curNodeId =
-        activeNodeId ?? ref.read(settingsProvider).valueOrNull?.activeNodeId;
+    final settings = ref.read(settingsProvider).valueOrNull;
+    final resolvedActive = resolveActiveNode(
+      nodes: nodeList,
+      status: st,
+      settings: settings,
+    );
+    final curNodeId = activeNodeId ?? resolvedActive?.id ?? settings?.activeNodeId;
 
     final sig =
         '${st.state.name}|$curNodeId|${subList.map((s) => "${s.id}:${s.title}").join(",")}|${nodeList.map((n) => "${n.id}:${n.name}:${n.lastPingMs}").join(",")}';
     if (sig == _lastTraySig) return;
     _lastTraySig = sig;
 
-    final activeNode = nodeList.where((n) => n.id == curNodeId).firstOrNull;
+    final activeNode =
+        nodeList.where((n) => n.id == curNodeId).firstOrNull ?? resolvedActive;
     final isConnected = st.state == VpnConnectionState.connected;
     final isConnecting = st.state == VpnConnectionState.connecting;
 

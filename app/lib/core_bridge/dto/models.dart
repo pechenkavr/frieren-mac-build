@@ -27,6 +27,7 @@ class VpnStatusDto {
   final VpnConnectionState state;
   final int? connectedAt;
   final int? nodeId;
+  final String? serverName;
   final String? tunnelMode;
   final int? socksPort;
   final int? httpPort;
@@ -37,6 +38,7 @@ class VpnStatusDto {
     required this.state,
     this.connectedAt,
     this.nodeId,
+    this.serverName,
     this.tunnelMode,
     this.socksPort,
     this.httpPort,
@@ -48,6 +50,7 @@ class VpnStatusDto {
         state: VpnConnectionState.fromString(json['state'] as String?),
         connectedAt: (json['connected_at'] as num?)?.toInt(),
         nodeId: (json['node_id'] as num?)?.toInt(),
+        serverName: json['server_name'] as String?,
         tunnelMode: json['tunnel_mode'] as String?,
         socksPort: (json['socks_port'] as num?)?.toInt(),
         httpPort: (json['http_port'] as num?)?.toInt(),

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"frieren.vpn/core/engine"
+	"frieren.vpn/core/types"
 )
 
 func TestServerShutdownAndConcurrentDispatch(t *testing.T) {
@@ -65,5 +66,34 @@ func TestServerShutdownAndConcurrentDispatch(t *testing.T) {
 	case <-shutdownCh:
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected shutdown callback to run")
+	}
+}
+
+func TestVpnStatusAndStartRequestServerNameJSON(t *testing.T) {
+	raw := `{"node_id":42,"server_name":"Финляндия #1 [Стандарт]","tunnel_mode":"tun"}`
+	var req types.StartRequest
+	if err := json.Unmarshal([]byte(raw), &req); err != nil {
+		t.Fatalf("unmarshal StartRequest: %v", err)
+	}
+	if req.NodeID != 42 || req.ServerName != "Финляндия #1 [Стандарт]" {
+		t.Fatalf("unexpected StartRequest fields: %+v", req)
+	}
+
+	st := types.VpnStatus{
+		State:      types.StateConnected,
+		NodeID:     req.NodeID,
+		ServerName: req.ServerName,
+		TunnelMode: req.TunnelMode,
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		t.Fatalf("marshal VpnStatus: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(b, &decoded); err != nil {
+		t.Fatalf("unmarshal VpnStatus: %v", err)
+	}
+	if decoded["server_name"] != "Финляндия #1 [Стандарт]" || decoded["node_id"] != float64(42) {
+		t.Fatalf("unexpected VpnStatus JSON: %s", string(b))
 	}
 }

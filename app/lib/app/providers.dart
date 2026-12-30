@@ -140,23 +140,39 @@ final settingsProvider =
 
 class SettingsNotifier extends StateNotifier<AsyncValue<AppSettingsModel>> {
   final Ref _ref;
+  Future<void> _serial = Future.value();
+
   SettingsNotifier(this._ref) : super(const AsyncValue.loading()) {
     load();
   }
 
-  Future<void> load() async {
-    try {
-      final s = await _ref.read(databaseProvider).getSettings();
-      state = AsyncValue.data(s);
-    } catch (e, st) {
-      state = AsyncValue.error(e, st);
-    }
+  Future<void> _enqueue(Future<void> Function() task) {
+    final next = _serial.then((_) => task(), onError: (_) => task());
+    _serial = next.catchError((_) {});
+    return next;
   }
 
-  Future<void> update(Map<String, Object?> patch) async {
-    await _ref.read(databaseProvider).updateSettings(patch);
-    await load();
-  }
+  /// Waits for any in-flight [load] or [update] to finish committing to DB.
+  Future<void> flush() => _serial;
+
+  Future<void> load() => _enqueue(() async {
+        try {
+          final s = await _ref.read(databaseProvider).getSettings();
+          if (mounted) state = AsyncValue.data(s);
+        } catch (e, st) {
+          if (mounted) state = AsyncValue.error(e, st);
+        }
+      });
+
+  Future<void> update(Map<String, Object?> patch) => _enqueue(() async {
+        await _ref.read(databaseProvider).updateSettings(patch);
+        try {
+          final s = await _ref.read(databaseProvider).getSettings();
+          if (mounted) state = AsyncValue.data(s);
+        } catch (e, st) {
+          if (mounted) state = AsyncValue.error(e, st);
+        }
+      });
 
   ThemeMode get themeMode {
     final mode = state.valueOrNull?.themeMode ?? 'system';
@@ -169,6 +185,54 @@ class SettingsNotifier extends StateNotifier<AsyncValue<AppSettingsModel>> {
         return ThemeMode.system;
     }
   }
+}
+
+/// Resolves the currently active/connected [ServerNodeModel] consistently across
+/// Home, Subscriptions, and Desktop Tray without falling back to the 1st server
+/// when a live node ID was rotated or refreshed.
+ServerNodeModel? resolveActiveNode({
+  required List<ServerNodeModel> nodes,
+  required VpnStatusDto? status,
+  required AppSettingsModel? settings,
+}) {
+  if (nodes.isEmpty) return null;
+  final isLive = status != null &&
+      (status.state == VpnConnectionState.connected ||
+          status.state == VpnConnectionState.connecting ||
+          status.state == VpnConnectionState.disconnecting);
+
+  if (isLive) {
+    final statusNodeId = status.nodeId;
+    if (statusNodeId != null && statusNodeId > 0) {
+      final byId = nodes.where((n) => n.id == statusNodeId).firstOrNull;
+      if (byId != null) return byId;
+    }
+    final rawServerName = status.serverName?.trim() ?? '';
+    if (rawServerName.isNotEmpty) {
+      final normTarget = formatServerDisplayName(rawServerName).trim();
+      final preferredSubId = settings?.activeSubscriptionId;
+      final searchOrder = preferredSubId != null
+          ? [
+              ...nodes.where((n) => n.subscriptionId == preferredSubId),
+              ...nodes.where((n) => n.subscriptionId != preferredSubId),
+            ]
+          : nodes;
+      for (final n in searchOrder) {
+        if (n.name.trim() == rawServerName ||
+            formatServerDisplayName(n.name).trim() == normTarget) {
+          return n;
+        }
+      }
+    }
+  }
+
+  final activeNodeId = settings?.activeNodeId;
+  if (activeNodeId != null) {
+    final bySettings = nodes.where((n) => n.id == activeNodeId).firstOrNull;
+    if (bySettings != null) return bySettings;
+  }
+
+  return nodes.firstOrNull;
 }
 
 final subscriptionsProvider = FutureProvider<List<SubscriptionModel>>((ref) async {
@@ -272,10 +336,8 @@ class VpnController {
 
   VpnController(this._ref) {
     _progressSub = _backend.watchDownloadProgress().listen(_onDownloadProgress);
-    if (Platform.isAndroid) {
-      _stateSub = _backend.watchState().listen(_onBackendState);
-      unawaited(syncStatusFromBackend());
-    }
+    _stateSub = _backend.watchState().listen(_onBackendState);
+    unawaited(syncStatusFromBackend());
   }
 
   /// Re-syncs the active node ID from the live native VPN service (useful on cold start and resume).
@@ -296,19 +358,47 @@ class VpnController {
   }
 
   void _onBackendState(VpnStatusDto status) {
-    final nodeId = status.nodeId;
-    if (nodeId == null || nodeId <= 0) return;
     if (status.state != VpnConnectionState.connected &&
         status.state != VpnConnectionState.connecting) {
       return;
     }
+    final nodeId = status.nodeId;
+    final serverName = status.serverName?.trim() ?? '';
+    if ((nodeId == null || nodeId <= 0) && serverName.isEmpty) return;
+
     final activeId = _ref.read(settingsProvider).valueOrNull?.activeNodeId;
-    if (activeId == nodeId) return;
-    Future.microtask(() => _syncActiveNodeFromService(nodeId));
+    if (nodeId != null && nodeId > 0 && activeId == nodeId) return;
+    Future.microtask(() => _syncActiveNodeFromService(status));
   }
 
-  Future<void> _syncActiveNodeFromService(int nodeId) async {
-    final node = await _db.getNodeById(nodeId);
+  Future<void> _syncActiveNodeFromService(VpnStatusDto status) async {
+    ServerNodeModel? node;
+    final nodeId = status.nodeId;
+    if (nodeId != null && nodeId > 0) {
+      node = await _db.getNodeById(nodeId);
+    }
+    if (node == null) {
+      final rawName = status.serverName?.trim() ?? '';
+      if (rawName.isNotEmpty) {
+        final norm = formatServerDisplayName(rawName).trim();
+        final all = await _db.getAllNodes();
+        final preferredSubId =
+            _ref.read(settingsProvider).valueOrNull?.activeSubscriptionId;
+        final ordered = preferredSubId != null
+            ? [
+                ...all.where((n) => n.subscriptionId == preferredSubId),
+                ...all.where((n) => n.subscriptionId != preferredSubId),
+              ]
+            : all;
+        for (final n in ordered) {
+          if (n.name.trim() == rawName ||
+              formatServerDisplayName(n.name).trim() == norm) {
+            node = n;
+            break;
+          }
+        }
+      }
+    }
     if (node == null) return;
     final current = _ref.read(settingsProvider).valueOrNull;
     if (current?.activeNodeId == node.id &&
@@ -443,8 +533,48 @@ class VpnController {
     );
   }
 
+  Future<ServerNodeModel?> _reResolveNode(ServerNodeModel target) async {
+    final byId = await _db.getNodeById(target.id);
+    if (byId != null) return byId;
+
+    final subNodes = await _db.getNodesForSubscription(target.subscriptionId);
+    final candidates = subNodes.isNotEmpty ? subNodes : await _db.getAllNodes();
+    if (candidates.isEmpty) return null;
+
+    final targetUri = target.rawUri.trim();
+    if (targetUri.isNotEmpty) {
+      for (final n in candidates) {
+        if (n.rawUri.trim() == targetUri) return n;
+      }
+    }
+    for (final n in candidates) {
+      if (n.name == target.name &&
+          n.protocol == target.protocol &&
+          n.address == target.address &&
+          n.port == target.port) {
+        return n;
+      }
+    }
+    for (final n in candidates) {
+      if (n.protocol == target.protocol &&
+          n.address == target.address &&
+          n.port == target.port) {
+        return n;
+      }
+    }
+    final normTargetName = formatServerDisplayName(target.name).trim();
+    for (final n in candidates) {
+      if (n.name == target.name ||
+          formatServerDisplayName(n.name).trim() == normTargetName) {
+        return n;
+      }
+    }
+    return null;
+  }
+
   Future<void> connectSelected({int? nodeId, bool checkConflicts = true}) async {
-    final settings = await _db.getSettings();
+    await _ref.read(settingsProvider.notifier).flush();
+    var settings = await _db.getSettings();
     var targetNodeId = nodeId ?? settings.activeNodeId;
     ServerNodeModel? node;
     if (targetNodeId != null) {
@@ -478,6 +608,17 @@ class VpnController {
         }
       }
     }
+
+    // Re-resolve after any async prompt / conflict resolution in case a background
+    // subscription refresh updated or replaced rows in server_nodes.
+    final resolvedNode = await _reResolveNode(node);
+    if (resolvedNode == null) {
+      const msg = 'Выбранный сервер больше не доступен. Выберите другой сервер.';
+      _banner.fail(msg);
+      throw Exception(msg);
+    }
+    node = resolvedNode;
+    settings = await _db.getSettings();
 
     await _ref.read(settingsProvider.notifier).update({
       'active_node_id': node.id,
@@ -697,14 +838,15 @@ class VpnController {
       final liveStatus = await _backend.getStatus().catchError(
             (_) => const VpnStatusDto(state: VpnConnectionState.disconnected),
           );
-      final liveNodeHint = (liveStatus.state == VpnConnectionState.connected ||
-              liveStatus.state == VpnConnectionState.connecting)
-          ? liveStatus.nodeId
-          : null;
+      final isLiveTunnel = liveStatus.state == VpnConnectionState.connected ||
+          liveStatus.state == VpnConnectionState.connecting;
+      final liveNodeHint = isLiveTunnel ? liveStatus.nodeId : null;
+      final liveServerNameHint = isLiveTunnel ? liveStatus.serverName : null;
       final subId = await _db.saveSubscriptionResult(
         res,
         existingSubId: existingSubId,
         activeNodeIdHint: liveNodeHint,
+        activeServerNameHint: liveServerNameHint,
       );
       // Reload settingsProvider so its activeNodeId matches the newly inserted server_nodes IDs
       // before allNodesProvider rebuilds (otherwise UI misses the match and jumps to the 1st server).

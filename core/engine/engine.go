@@ -232,6 +232,7 @@ func (e *Engine) Start(req types.StartRequest) error {
 	e.emitStateLocked(types.VpnStatus{
 		State:      types.StateConnecting,
 		NodeID:     req.NodeID,
+		ServerName: req.ServerName,
 		TunnelMode: req.TunnelMode,
 	})
 
@@ -345,6 +346,7 @@ func (e *Engine) Start(req types.StartRequest) error {
 		State:       types.StateConnected,
 		ConnectedAt: time.Now().Unix(),
 		NodeID:      req.NodeID,
+		ServerName:  req.ServerName,
 		TunnelMode:  req.TunnelMode,
 		SocksPort:   socksPort,
 		HTTPPort:    httpPort,
@@ -443,7 +445,11 @@ func (e *Engine) stopLocked() error {
 		return nil
 	}
 
-	e.emitStateLocked(types.VpnStatus{State: types.StateDisconnecting})
+	e.emitStateLocked(types.VpnStatus{
+		State:      types.StateDisconnecting,
+		NodeID:     e.status.NodeID,
+		ServerName: e.status.ServerName,
+	})
 	if e.cancel != nil {
 		e.cancel()
 		e.cancel = nil

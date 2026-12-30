@@ -11,7 +11,10 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../../core_bridge/dto/models.dart';
 
 class AppDatabase {
+  final String? dbPathOverride;
   sqf.Database? _db;
+
+  AppDatabase([this.dbPathOverride]);
 
   Future<sqf.Database> get db async {
     if (_db != null) return _db!;
@@ -19,8 +22,13 @@ class AppDatabase {
       sqfliteFfiInit();
       sqf.databaseFactory = databaseFactoryFfi;
     }
-    final dir = await getApplicationSupportDirectory();
-    final dbPath = p.join(dir.path, 'frieren_vpn.db');
+    final String dbPath;
+    if (dbPathOverride != null) {
+      dbPath = dbPathOverride!;
+    } else {
+      final dir = await getApplicationSupportDirectory();
+      dbPath = p.join(dir.path, 'frieren_vpn.db');
+    }
     _db = await sqf.openDatabase(
       dbPath,
       version: 4,
@@ -285,7 +293,10 @@ class AppDatabase {
 
   Future<List<ServerNodeModel>> getAllNodes() async {
     final d = await db;
-    final rows = await d.query('server_nodes', orderBy: 'subscription_id ASC, sort_order ASC');
+    final rows = await d.query(
+      'server_nodes',
+      orderBy: 'subscription_id ASC, sort_order ASC, id ASC',
+    );
     return rows.map(ServerNodeModel.fromRow).toList();
   }
 
@@ -300,6 +311,7 @@ class AppDatabase {
     Map<String, dynamic> subRes, {
     int? existingSubId,
     int? activeNodeIdHint,
+    String? activeServerNameHint,
   }) async {
     final d = await db;
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -340,6 +352,9 @@ class AppDatabase {
     return d.transaction((txn) async {
       int subId;
       Map<String, Object?>? prevActiveNode;
+      int? prevActiveNodeId;
+      int? prevActiveSubId;
+      List<Map<String, Object?>> oldNodes = const [];
       final pingByUri = <String, Map<String, Object?>>{};
       final pingByKey = <String, Map<String, Object?>>{};
 
@@ -351,14 +366,18 @@ class AppDatabase {
           where: 'id = 1',
           limit: 1,
         );
-        final prevActiveNodeId = settingsRows.isNotEmpty
+        prevActiveNodeId = settingsRows.isNotEmpty
             ? settingsRows.first['active_node_id'] as int?
             : null;
+        prevActiveSubId = settingsRows.isNotEmpty
+            ? settingsRows.first['active_subscription_id'] as int?
+            : null;
 
-        final oldNodes = await txn.query(
+        oldNodes = await txn.query(
           'server_nodes',
           where: 'subscription_id = ?',
           whereArgs: [subId],
+          orderBy: 'sort_order ASC, id ASC',
         );
         for (final row in oldNodes) {
           final rid = row['id'] as int?;
@@ -383,15 +402,82 @@ class AppDatabase {
             pingByKey[key] = pingData;
           }
         }
+        if (prevActiveNode == null &&
+            activeServerNameHint != null &&
+            activeServerNameHint.trim().isNotEmpty &&
+            (prevActiveSubId == subId || activeNodeIdHint != null)) {
+          final normHint = _normalizeServerName(activeServerNameHint);
+          for (final row in oldNodes) {
+            final rowName = row['name'] as String? ?? '';
+            if (rowName.trim() == activeServerNameHint.trim() ||
+                _normalizeServerName(rowName) == normHint) {
+              prevActiveNode = row;
+              break;
+            }
+          }
+        }
 
         await txn.update('subscriptions', subValues, where: 'id = ?', whereArgs: [subId]);
-        await txn.delete('server_nodes', where: 'subscription_id = ?', whereArgs: [subId]);
       } else {
         subValues['created_at'] = now;
         subId = await txn.insert('subscriptions', subValues);
       }
 
-      final insertedNodes = <Map<String, Object?>>[];
+      // Match incoming nodes 1-to-1 with existing rows so server_nodes.id values
+      // stay stable across refreshes (preserving active_node_id and live VPN node_id).
+      final matchedOldForNew = List<Map<String, Object?>?>.filled(nodes.length, null);
+      final usedOldIds = <int>{};
+      if (oldNodes.isNotEmpty && nodes.isNotEmpty) {
+        for (var pass = 0; pass < 4; pass++) {
+          for (var i = 0; i < nodes.length; i++) {
+            if (matchedOldForNew[i] != null) continue;
+            final n = nodes[i] as Map<String, dynamic>;
+            final name = (n['name'] as String?) ?? 'Node ${i + 1}';
+            final protocol = (n['protocol'] as String?) ?? 'vless';
+            final address = (n['address'] as String?) ?? '';
+            final port = (n['port'] as num?)?.toInt() ?? 443;
+            final rawUri = ((n['raw_uri'] as String?) ?? '').trim();
+
+            for (final oldRow in oldNodes) {
+              final oldId = oldRow['id'] as int;
+              if (usedOldIds.contains(oldId)) continue;
+              final oldUri = (oldRow['raw_uri'] as String? ?? '').trim();
+              final oldName = oldRow['name'] as String? ?? '';
+              final oldProto = oldRow['protocol'] as String? ?? '';
+              final oldAddr = oldRow['address'] as String? ?? '';
+              final oldPort = oldRow['port'] as int? ?? 0;
+
+              final bool matches;
+              switch (pass) {
+                case 0:
+                  matches = rawUri.isNotEmpty && oldUri == rawUri;
+                  break;
+                case 1:
+                  matches = oldName == name &&
+                      oldProto == protocol &&
+                      oldAddr == address &&
+                      oldPort == port;
+                  break;
+                case 2:
+                  matches = oldProto == protocol &&
+                      oldAddr == address &&
+                      oldPort == port;
+                  break;
+                default:
+                  matches = oldName == name;
+                  break;
+              }
+              if (matches) {
+                matchedOldForNew[i] = oldRow;
+                usedOldIds.add(oldId);
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      final upsertedNodes = <Map<String, Object?>>[];
       for (var i = 0; i < nodes.length; i++) {
         final n = nodes[i] as Map<String, dynamic>;
         final name = (n['name'] as String?) ?? 'Node ${i + 1}';
@@ -399,27 +485,49 @@ class AppDatabase {
         final address = (n['address'] as String?) ?? '';
         final port = (n['port'] as num?)?.toInt() ?? 443;
         final rawUri = (n['raw_uri'] as String?) ?? '';
-        final key = '$protocol|$address|$port|$name';
-        final prevPing = (rawUri.trim().isNotEmpty ? pingByUri[rawUri.trim()] : null) ??
-            pingByKey[key];
+        final matchedOld = matchedOldForNew[i];
 
-        final rowMap = <String, Object?>{
-          'subscription_id': subId,
-          'name': name,
-          'country_code': n['country_code'],
-          'protocol': protocol,
-          'address': address,
-          'port': port,
-          'raw_uri': rawUri,
-          'outbound_json': jsonEncode(n['outbound_json']),
-          'last_ping_ms': prevPing?['last_ping_ms'],
-          'last_ping_type': prevPing?['last_ping_type'],
-          'last_ping_at': prevPing?['last_ping_at'],
-          'sort_order': i,
-        };
-        final insertedId = await txn.insert('server_nodes', rowMap);
-        insertedNodes.add({
-          'id': insertedId,
+        final int effectiveId;
+        if (matchedOld != null) {
+          effectiveId = matchedOld['id'] as int;
+          await txn.update(
+            'server_nodes',
+            {
+              'name': name,
+              'country_code': n['country_code'],
+              'protocol': protocol,
+              'address': address,
+              'port': port,
+              'raw_uri': rawUri,
+              'outbound_json': jsonEncode(n['outbound_json']),
+              'sort_order': i,
+            },
+            where: 'id = ?',
+            whereArgs: [effectiveId],
+          );
+        } else {
+          final key = '$protocol|$address|$port|$name';
+          final prevPing = (rawUri.trim().isNotEmpty ? pingByUri[rawUri.trim()] : null) ??
+              pingByKey[key];
+          final rowMap = <String, Object?>{
+            'subscription_id': subId,
+            'name': name,
+            'country_code': n['country_code'],
+            'protocol': protocol,
+            'address': address,
+            'port': port,
+            'raw_uri': rawUri,
+            'outbound_json': jsonEncode(n['outbound_json']),
+            'last_ping_ms': prevPing?['last_ping_ms'],
+            'last_ping_type': prevPing?['last_ping_type'],
+            'last_ping_at': prevPing?['last_ping_at'],
+            'sort_order': i,
+          };
+          effectiveId = await txn.insert('server_nodes', rowMap);
+        }
+
+        upsertedNodes.add({
+          'id': effectiveId,
           'name': name,
           'protocol': protocol,
           'address': address,
@@ -428,58 +536,86 @@ class AppDatabase {
         });
       }
 
-      if (prevActiveNode != null && insertedNodes.isNotEmpty) {
-        final oldUri = (prevActiveNode['raw_uri'] as String? ?? '').trim();
-        final oldName = prevActiveNode['name'] as String? ?? '';
-        final oldProto = prevActiveNode['protocol'] as String? ?? '';
-        final oldAddr = prevActiveNode['address'] as String? ?? '';
-        final oldPort = prevActiveNode['port'] as int? ?? 0;
+      final removedIds = <int>{};
+      for (final oldRow in oldNodes) {
+        final oldId = oldRow['id'] as int;
+        if (!usedOldIds.contains(oldId)) {
+          removedIds.add(oldId);
+          await txn.delete('server_nodes', where: 'id = ?', whereArgs: [oldId]);
+        }
+      }
 
+      if (prevActiveNode != null && upsertedNodes.isNotEmpty) {
+        final oldActiveId = prevActiveNode['id'] as int;
         int? matchedNewId;
-        if (oldUri.isNotEmpty) {
-          for (final item in insertedNodes) {
-            if ((item['raw_uri'] as String? ?? '').trim() == oldUri) {
-              matchedNewId = item['id'] as int;
-              break;
+        if (usedOldIds.contains(oldActiveId)) {
+          matchedNewId = oldActiveId;
+        } else {
+          final oldUri = (prevActiveNode['raw_uri'] as String? ?? '').trim();
+          final oldName = prevActiveNode['name'] as String? ?? '';
+          final oldProto = prevActiveNode['protocol'] as String? ?? '';
+          final oldAddr = prevActiveNode['address'] as String? ?? '';
+          final oldPort = prevActiveNode['port'] as int? ?? 0;
+
+          if (oldUri.isNotEmpty) {
+            for (final item in upsertedNodes) {
+              if ((item['raw_uri'] as String? ?? '').trim() == oldUri) {
+                matchedNewId = item['id'] as int;
+                break;
+              }
             }
           }
+          matchedNewId ??= upsertedNodes
+              .cast<Map<String, Object?>?>()
+              .firstWhere(
+                (item) =>
+                    item!['name'] == oldName &&
+                    item['protocol'] == oldProto &&
+                    item['address'] == oldAddr &&
+                    item['port'] == oldPort,
+                orElse: () => null,
+              )?['id'] as int?;
+          matchedNewId ??= upsertedNodes
+              .cast<Map<String, Object?>?>()
+              .firstWhere(
+                (item) =>
+                    item!['protocol'] == oldProto &&
+                    item['address'] == oldAddr &&
+                    item['port'] == oldPort,
+                orElse: () => null,
+              )?['id'] as int?;
+          matchedNewId ??= upsertedNodes
+              .cast<Map<String, Object?>?>()
+              .firstWhere(
+                (item) => item!['name'] == oldName,
+                orElse: () => null,
+              )?['id'] as int?;
         }
-        matchedNewId ??= insertedNodes
-            .cast<Map<String, Object?>?>()
-            .firstWhere(
-              (item) =>
-                  item!['name'] == oldName &&
-                  item['protocol'] == oldProto &&
-                  item['address'] == oldAddr &&
-                  item['port'] == oldPort,
-              orElse: () => null,
-            )?['id'] as int?;
-        matchedNewId ??= insertedNodes
-            .cast<Map<String, Object?>?>()
-            .firstWhere(
-              (item) =>
-                  item!['protocol'] == oldProto &&
-                  item['address'] == oldAddr &&
-                  item['port'] == oldPort,
-              orElse: () => null,
-            )?['id'] as int?;
-        matchedNewId ??= insertedNodes
-            .cast<Map<String, Object?>?>()
-            .firstWhere(
-              (item) => item!['name'] == oldName,
-              orElse: () => null,
-            )?['id'] as int?;
 
         if (matchedNewId != null) {
+          if (matchedNewId != prevActiveNodeId || prevActiveSubId != subId) {
+            await txn.update(
+              'app_settings',
+              {
+                'active_node_id': matchedNewId,
+                'active_subscription_id': subId,
+              },
+              where: 'id = 1',
+            );
+          }
+        } else if (prevActiveNodeId != null && removedIds.contains(prevActiveNodeId)) {
           await txn.update(
             'app_settings',
-            {
-              'active_node_id': matchedNewId,
-              'active_subscription_id': subId,
-            },
+            {'active_node_id': null},
             where: 'id = 1',
           );
         }
+      } else if (prevActiveNodeId != null && removedIds.contains(prevActiveNodeId)) {
+        await txn.update(
+          'app_settings',
+          {'active_node_id': null},
+          where: 'id = 1',
+        );
       }
 
       if (routing != null) {
@@ -811,5 +947,18 @@ class AppDatabase {
         'enabled': 1,
       });
     }
+  }
+
+  Future<void> close() async {
+    await _db?.close();
+    _db = null;
+  }
+
+  static String _normalizeServerName(String name) {
+    final runes =
+        name.runes.where((r) => r < 0x1F1E6 || r > 0x1F1FF).toList();
+    final cleaned =
+        String.fromCharCodes(runes).replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+    return cleaned.isEmpty ? name.trim() : cleaned;
   }
 }

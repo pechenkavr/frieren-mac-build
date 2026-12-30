@@ -239,14 +239,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final isConnected = status.state == VpnConnectionState.connected;
     final isTransitioning = status.state == VpnConnectionState.connecting ||
         status.state == VpnConnectionState.disconnecting;
-    final liveNode = (isConnected || isTransitioning) &&
-            status.nodeId != null &&
-            status.nodeId! > 0
-        ? nodes.where((n) => n.id == status.nodeId).firstOrNull
-        : null;
-    final activeNode = liveNode ??
-        nodes.where((n) => n.id == settings?.activeNodeId).firstOrNull ??
-        nodes.firstOrNull;
+    final activeNode = resolveActiveNode(
+      nodes: nodes,
+      status: status,
+      settings: settings,
+    );
     final activeSub = subs.where((s) => s.id == activeNode?.subscriptionId).firstOrNull ??
         subs.firstOrNull;
 

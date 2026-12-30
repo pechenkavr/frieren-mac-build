@@ -168,15 +168,12 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
     final nodesAsync = ref.watch(allNodesProvider);
     final settings = ref.watch(settingsProvider).valueOrNull;
     final status = ref.watch(vpnStatusProvider).valueOrNull;
-    final isLive = status?.state == VpnConnectionState.connected ||
-        status?.state == VpnConnectionState.connecting;
-    final effectiveActiveNodeId = (isLive &&
-            status?.nodeId != null &&
-            status!.nodeId! > 0 &&
-            (nodesAsync.valueOrNull ?? [])
-                .any((n) => n.id == status.nodeId))
-        ? status.nodeId
-        : settings?.activeNodeId;
+    final effectiveActiveNodeId = resolveActiveNode(
+          nodes: nodesAsync.valueOrNull ?? [],
+          status: status,
+          settings: settings,
+        )?.id ??
+        settings?.activeNodeId;
     final tokens = Theme.of(context).extension<FrierenThemeTokens>()!;
     final sStr = AppStrings.of(context);
 

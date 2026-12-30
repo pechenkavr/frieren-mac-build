@@ -106,6 +106,7 @@ type AdvancedConfig struct {
 // StartRequest is the unified payload for vpn.start and vpn.restart.
 type StartRequest struct {
 	NodeID       int64           `json:"node_id"`
+	ServerName   string          `json:"server_name,omitempty"`
 	TunnelMode   TunnelMode      `json:"tunnel_mode"`
 	Tun          TunConfig       `json:"tun"`
 	OutboundJSON json.RawMessage `json:"outbound_json"`
@@ -121,6 +122,7 @@ type VpnStatus struct {
 	State       VpnState   `json:"state"`
 	ConnectedAt int64      `json:"connected_at,omitempty"`
 	NodeID      int64      `json:"node_id,omitempty"`
+	ServerName  string     `json:"server_name,omitempty"`
 	TunnelMode  TunnelMode `json:"tunnel_mode,omitempty"`
 	SocksPort   int        `json:"socks_port,omitempty"`
 	HTTPPort    int        `json:"http_port,omitempty"`
