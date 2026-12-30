@@ -198,7 +198,7 @@ flutter build apk --release
 
 ---
 
-## 8. Актуальные релизы `v1.0.42` – `v1.0.44` (26–29.12.2026)
+## 8. Актуальные релизы `v1.0.42` – `v1.0.45` (26–30.12.2026)
 
 - **`v1.0.42` (совместимость подписок и настроек):**
   - Гибкий `HappRoutingProfile.UnmarshalJSON`, обработка `Routing-Enable`, `url.PathUnescape` для Base64 `+`, `#`-комментариев в теле подписки, проброс `FullXrayJSON`, защита от HTML/JSON-ошибок.
@@ -214,3 +214,9 @@ flutter build apk --release
   - Для `common.dot.dns.yandex.net` (как и для Quad9) в приоритет ставится быстрый UDP `77.88.8.8` с прямым пином в `buildRouting`.
   - Версия обновлена в `app/pubspec.yaml`, `app_update_service.dart`, `.gitea/workflows/release-build.yml`, `.github/workflows/build-windows.yml`, `.github/workflows/build-macos.yml`.
   - Все тесты `go test ./...` в `core/` пройдены (включая регрессионный тест на защиту `common.dot.dns.yandex.net`).
+- **`v1.0.45` (`1.0.45+254`, стабильность ID серверов и синхронизация активной ноды):**
+  - **Стабильные `server_nodes.id` и сохранение пингов при обновлении подписки (`app/lib/data/db/app_database.dart`):** метод `saveSubscriptionResult` теперь сопоставляет обновлённые серверы `1-to-1` с существующими строками `server_nodes` (4 прохода матчинга), сохраняя их `id`, `last_ping_ms` / `last_ping_type` / `last_ping_at`, а также корректно обновляя `active_node_id` с учётом `activeNodeIdHint` и `activeServerNameHint` (чтобы активный сервер, например Финляндия, не сбрасывался на 1-й сервер после обновления подписки).
+  - **Проброс `server_name` в статусе VPN (`core/types/types.go`, `core/engine/engine.go`, `app/lib/core_bridge/dto/models.dart`):** в `StartRequest` и `VpnStatus` / `VpnStatusDto` добавлено поле `server_name`, которое передаётся при запуске (`connectSelected`) и сохраняется в живом статусе ядра.
+  - **Единое разрешение активного сервера (`resolveActiveNode` в `app/lib/app/providers.dart`):** унифицированный фолбек `status.nodeId` → `status.serverName` (с приоритетом `settings.activeSubscriptionId` и нормализацией через `formatServerDisplayName`) → `settings.activeNodeId` → первый сервер, используемый в Home, Subscriptions и Desktop Tray (`main.dart`).
+  - **Переразрешение сервера после диалога конфликта VPN (`connectSelected`) и синхронизация на десктопе (`_onBackendState` / `_syncActiveNodeFromService`):** после асинхронной проверки/разрешения стороннего VPN-конфликта `connectSelected` повторно разрешает выбранный узел (`_reResolveNode`) на случай фонового обновления подписки, а `VpnController` автоматически синхронизирует `active_node_id` / `active_subscription_id` из живого статуса службы.
+  - **Тесты:** добавлены unit/integration-тесты `app/test/active_node_resolution_test.dart` и Go-тест `TestVpnStatusAndStartRequestServerNameJSON` в `core/ipc/server_test.go`. Версия `1.0.45+254` обновлена в `app/pubspec.yaml` и `app_update_service.dart`.
