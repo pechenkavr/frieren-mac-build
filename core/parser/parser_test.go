@@ -98,8 +98,8 @@ func TestParseDeepLinksRoutingAndEncrypted(t *testing.T) {
 }
 
 func TestParseExtendedProtocolsAndEdgeCases(t *testing.T) {
-	// Hysteria2 with port hopping & hysteria:// scheme + remark '+' preservation
-	hyHop, err := ParseNodeURI("hysteria://pw%2B1@hy.example.com:20000-30000/?insecure=true&sni=cdn.example.com#Turbo+Node")
+	// Hysteria2 with port hopping, up/down bandwidth & hysteria:// scheme + remark '+' preservation
+	hyHop, err := ParseNodeURI("hysteria://pw%2B1@hy.example.com:20000-30000/?insecure=true&sni=cdn.example.com&upmbps=100&downmbps=300#Turbo+Node")
 	if err != nil {
 		t.Fatalf("hy2 port hop failed: %v", err)
 	}
@@ -109,9 +109,16 @@ func TestParseExtendedProtocolsAndEdgeCases(t *testing.T) {
 	var hyOb map[string]any
 	_ = json.Unmarshal(hyHop.OutboundJSON, &hyOb)
 	hySS := hyOb["streamSettings"].(map[string]any)
-	hySet := hySS["hysteriaSettings"].(map[string]any)
-	if hySet["udphop"] == nil {
-		t.Fatalf("expected udphop config on port range")
+	hyFM, _ := hySS["finalmask"].(map[string]any)
+	hyQP, _ := hyFM["quicParams"].(map[string]any)
+	if hyQP["udpHop"] == nil {
+		t.Fatalf("expected finalmask.quicParams.udpHop config on port range, got %+v", hySS)
+	}
+	if hyQP["brutalUp"] != "100 mbps" || hyQP["brutalDown"] != "300 mbps" {
+		t.Fatalf("expected brutalUp/brutalDown in quicParams, got %+v", hyQP)
+	}
+	if hyQP["keepAlivePeriod"] != float64(10) {
+		t.Fatalf("expected keepAlivePeriod=10, got %v", hyQP["keepAlivePeriod"])
 	}
 
 	// VLESS with allowInsecure=true and HTTP/2 transport (h2)

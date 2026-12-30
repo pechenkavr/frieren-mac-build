@@ -1144,7 +1144,8 @@ class VpnController {
       'active_node_id': best.id,
       'active_subscription_id': best.subscriptionId,
     });
-    _banner.complete('Выбран быстрейший: ${best.name} (${best.lastPingMs} ms)');
+    _banner.update('Подключаюсь к быстрейшему: ${best.name} (${best.lastPingMs} ms)...');
+    await connectSelected(nodeId: best.id);
     return best;
   }
 

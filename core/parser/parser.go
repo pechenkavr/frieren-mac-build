@@ -1275,14 +1275,45 @@ func parseHysteria2(raw string) (types.ParsedNode, error) {
 	}
 
 	hySettings := map[string]any{
-		"version": 2,
-		"auth":    password,
+		"version":        2,
+		"auth":           password,
+		"udpIdleTimeout": 120,
+	}
+
+	quicParams := map[string]any{
+		"keepAlivePeriod": 10,
+		"maxIdleTimeout":  30,
 	}
 	mport := strings.TrimSpace(nonEmpty(q.Get("mport"), mportFromHost))
 	if strings.ContainsAny(mport, "-,") {
-		hySettings["udphop"] = map[string]any{
+		quicParams["udpHop"] = map[string]any{
 			"ports":    mport,
 			"interval": 30,
+		}
+	}
+	if upRaw := strings.TrimSpace(nonEmpty(q.Get("upmbps"), q.Get("up"))); upRaw != "" {
+		quicParams["brutalUp"] = normalizeBandwidth(upRaw)
+	}
+	if downRaw := strings.TrimSpace(nonEmpty(q.Get("downmbps"), q.Get("down"))); downRaw != "" {
+		quicParams["brutalDown"] = normalizeBandwidth(downRaw)
+	}
+	if cc := strings.TrimSpace(nonEmpty(q.Get("congestion"), q.Get("cc"))); cc != "" {
+		quicParams["congestion"] = strings.ToLower(cc)
+	}
+
+	finalmask := map[string]any{
+		"quicParams": quicParams,
+	}
+	if strings.EqualFold(q.Get("obfs"), "salamander") {
+		if obfsPwd := nonEmpty(q.Get("obfs-password"), q.Get("obfs_password")); obfsPwd != "" {
+			finalmask["udp"] = []any{
+				map[string]any{
+					"type": "salamander",
+					"settings": map[string]any{
+						"password": obfsPwd,
+					},
+				},
+			}
 		}
 	}
 
@@ -1291,21 +1322,7 @@ func parseHysteria2(raw string) (types.ParsedNode, error) {
 		"security":         "tls",
 		"hysteriaSettings": hySettings,
 		"tlsSettings":      tlsCfg,
-	}
-
-	if strings.EqualFold(q.Get("obfs"), "salamander") {
-		if obfsPwd := nonEmpty(q.Get("obfs-password"), q.Get("obfs_password")); obfsPwd != "" {
-			stream["finalmask"] = map[string]any{
-				"udp": []any{
-					map[string]any{
-						"type": "salamander",
-						"settings": map[string]any{
-							"password": obfsPwd,
-						},
-					},
-				},
-			}
-		}
+		"finalmask":        finalmask,
 	}
 
 	outbound := map[string]any{
@@ -1323,6 +1340,19 @@ func parseHysteria2(raw string) (types.ParsedNode, error) {
 		Name: name, CountryCode: DetectCountryCode(name), Protocol: "hysteria",
 		Address: host, Port: port, RawURI: raw, OutboundJSON: b,
 	}, nil
+}
+
+// normalizeBandwidth ensures bare numeric bandwidth values from hy2:// URIs
+// (e.g. upmbps=100) include an explicit "mbps" unit expected by Xray's Bandwidth parser.
+func normalizeBandwidth(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if _, err := strconv.ParseFloat(s, 64); err == nil {
+		return s + " mbps"
+	}
+	return s
 }
 
 // extractPortRangeBeforeParse normalizes URIs such as hy2://pw@host:20000-30000/?...

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"frieren.vpn/core/types"
@@ -37,7 +38,7 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 	}
 	proxyOutbound["tag"] = "proxy"
 	normalizeOutbound(proxyOutbound)
-	ensureHysteriaQuicParams(proxyOutbound)
+	ensureHysteriaQuicParams(proxyOutbound, req.Tun.FD > 0 || runtime.GOOS == "android" || runtime.GOOS == "ios")
 	replaceOutboundHostWithResolvedIP(proxyOutbound, req.DNS.ResolvedHosts, false)
 
 	// Strip allowInsecure from JSON (removed in Xray 26 JSON parser after 2026-06-01);
@@ -256,7 +257,7 @@ func LoadMultiOutboundPingConfig(
 		normalizeOutbound(ob)
 		allowIns := allowInsecure || outboundHasAllowInsecure(n.OutboundJSON)
 		stripAllowInsecure(ob)
-		ensureHysteriaQuicParams(ob)
+		ensureHysteriaQuicParams(ob, runtime.GOOS == "android" || runtime.GOOS == "ios")
 		replaceOutboundHostWithResolvedIP(ob, resolvedHosts, true)
 
 		inTag := fmt.Sprintf("ping-in-%d", i)
@@ -441,9 +442,13 @@ func setOutboundInterface(ob map[string]any, ifName string) {
 	setOutboundSockopt(ob, ifName, "", "")
 }
 
-// ensureHysteriaQuicParams sets disablePathMTUDiscovery on Hysteria2 QUIC transport
-// so large PMTUD UDP probes do not get dropped on 4G/LTE & 464XLAT links.
-func ensureHysteriaQuicParams(ob map[string]any) {
+// ensureHysteriaQuicParams configures stable Hysteria2 QUIC parameters:
+//   - migrates deprecated hysteriaSettings.{udphop,up,down,congestion} into finalmask.quicParams
+//   - enables QUIC keepalive (10s) and idle timeout (30s) + UDP idle timeout (120s) to prevent
+//     periodic NAT/idle stalls and Discord voice ping spikes
+//   - sets disablePathMTUDiscovery=true ONLY on mobile (4G/LTE & 464XLAT), keeping PMTUD enabled
+//     on desktop broadband links so large WebRTC/Discord video UDP packets avoid fragmentation.
+func ensureHysteriaQuicParams(ob map[string]any, isMobile bool) {
 	if ob == nil {
 		return
 	}
@@ -465,8 +470,48 @@ func ensureHysteriaQuicParams(ob map[string]any) {
 		qp = map[string]any{}
 		fm["quicParams"] = qp
 	}
-	if _, exists := qp["disablePathMTUDiscovery"]; !exists {
-		qp["disablePathMTUDiscovery"] = true
+
+	if hs, ok := ss["hysteriaSettings"].(map[string]any); ok {
+		if _, exists := hs["udpIdleTimeout"]; !exists {
+			hs["udpIdleTimeout"] = 120
+		}
+		// Migrate legacy fields removed from hysteriaSettings in Xray 26.
+		if uh, ok := hs["udphop"]; ok {
+			if _, exists := qp["udpHop"]; !exists {
+				qp["udpHop"] = uh
+			}
+			delete(hs, "udphop")
+		}
+		if up, ok := hs["up"]; ok {
+			if _, exists := qp["brutalUp"]; !exists {
+				qp["brutalUp"] = up
+			}
+			delete(hs, "up")
+		}
+		if down, ok := hs["down"]; ok {
+			if _, exists := qp["brutalDown"]; !exists {
+				qp["brutalDown"] = down
+			}
+			delete(hs, "down")
+		}
+		if cc, ok := hs["congestion"]; ok {
+			if _, exists := qp["congestion"]; !exists {
+				qp["congestion"] = cc
+			}
+			delete(hs, "congestion")
+		}
+	}
+
+	if _, exists := qp["keepAlivePeriod"]; !exists {
+		qp["keepAlivePeriod"] = 10
+	}
+	if _, exists := qp["maxIdleTimeout"]; !exists {
+		qp["maxIdleTimeout"] = 30
+	}
+	if isMobile {
+		if _, exists := qp["disablePathMTUDiscovery"]; !exists {
+			qp["disablePathMTUDiscovery"] = true
+		}
 	}
 }
 

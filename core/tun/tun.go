@@ -1,12 +1,34 @@
 package tun
 
 import (
+	"encoding/json"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 
 	"frieren.vpn/core/types"
 )
+
+// hysteriaDesktopTunMTU keeps IPv4 UDP payloads <= 1112 bytes (1140 - 20 IP - 8 UDP),
+// well below Xray Hysteria2's 1200-byte MaxDatagramFrameSize minus UDP header (~1160 bytes).
+// This prevents Hysteria2 UDP fragmentation and avoids Xray's 1-slot Defragger dropping
+// interleaved Discord screen-share / WebRTC video packets.
+const hysteriaDesktopTunMTU = 1140
+
+func isHysteriaOutbound(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var head struct {
+		Protocol string `json:"protocol"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return false
+	}
+	p := strings.ToLower(strings.TrimSpace(head.Protocol))
+	return p == "hysteria" || p == "hysteria2"
+}
 
 // Bridge wires an OS TUN device (Android tunFd or Windows WinTUN adapter)
 // into Xray's local SOCKS5 inbound via tun2socks v2.
@@ -45,6 +67,10 @@ func (b *Bridge) Start(cfg types.StartRequest) error {
 	mtu := cfg.Tun.MTU
 	if mtu <= 0 {
 		mtu = 1500
+	}
+	if cfg.Tun.FD <= 0 && isHysteriaOutbound(cfg.OutboundJSON) && mtu > hysteriaDesktopTunMTU {
+		mtu = hysteriaDesktopTunMTU
+		cfg.Tun.MTU = mtu
 	}
 	socksPort := cfg.Advanced.SocksPort
 	if socksPort <= 0 {

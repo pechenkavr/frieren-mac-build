@@ -266,11 +266,31 @@ func TestLoadMultiOutboundPingConfigHysteriaResolvedIP(t *testing.T) {
 	if sn := ssV["tlsSettings"].(map[string]any)["serverName"]; sn != "vless.lte.example" {
 		t.Fatalf("expected preserved serverName, got %v", sn)
 	}
-	ensureHysteriaQuicParams(func() map[string]any {
-		var h map[string]any
-		_ = json.Unmarshal(hyNode, &h)
-		return h
-	}())
+	var hDesktop map[string]any
+	_ = json.Unmarshal(hyNode, &hDesktop)
+	ensureHysteriaQuicParams(hDesktop, false)
+	hSS := hDesktop["streamSettings"].(map[string]any)
+	hQP := hSS["finalmask"].(map[string]any)["quicParams"].(map[string]any)
+	if hQP["udpHop"] == nil {
+		t.Fatalf("expected legacy hysteriaSettings.udphop migrated to finalmask.quicParams.udpHop")
+	}
+	if _, stillLegacy := hSS["hysteriaSettings"].(map[string]any)["udphop"]; stillLegacy {
+		t.Fatalf("expected legacy hysteriaSettings.udphop removed")
+	}
+	if hQP["keepAlivePeriod"] != 10 {
+		t.Fatalf("expected keepAlivePeriod=10, got %v", hQP["keepAlivePeriod"])
+	}
+	if _, disabled := hQP["disablePathMTUDiscovery"]; disabled {
+		t.Fatalf("expected desktop Hysteria2 to keep PMTUD enabled")
+	}
+
+	var hMobile map[string]any
+	_ = json.Unmarshal(hyNode, &hMobile)
+	ensureHysteriaQuicParams(hMobile, true)
+	mQP := hMobile["streamSettings"].(map[string]any)["finalmask"].(map[string]any)["quicParams"].(map[string]any)
+	if mQP["disablePathMTUDiscovery"] != true {
+		t.Fatalf("expected mobile Hysteria2 to set disablePathMTUDiscovery=true")
+	}
 }
 
 func TestBuildXrayConfigRemoteAndDomesticDoHAndPins(t *testing.T) {

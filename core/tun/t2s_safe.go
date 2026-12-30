@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"time"
 
 	t2s_core "github.com/xjasonlyu/tun2socks/v2/core"
 	"github.com/xjasonlyu/tun2socks/v2/core/device"
@@ -33,6 +34,7 @@ func startTun2Socks(ifName string, tunFD int, mtu int, socksPort int) (*t2sInsta
 		return nil, fmt.Errorf("create socks5 proxy: %w", err)
 	}
 	tunnel.T().SetProxy(pxy)
+	tunnel.T().SetUDPTimeout(120 * time.Second)
 
 	var dev device.Device
 	if tunFD > 0 {
