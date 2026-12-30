@@ -198,7 +198,7 @@ flutter build apk --release
 
 ---
 
-## 8. Актуальные релизы `v1.0.42` – `v1.0.45` (26–30.12.2026)
+## 8. Актуальные релизы `v1.0.42` – `v1.0.47` (26–30.12.2026)
 
 - **`v1.0.42` (совместимость подписок и настроек):**
   - Гибкий `HappRoutingProfile.UnmarshalJSON`, обработка `Routing-Enable`, `url.PathUnescape` для Base64 `+`, `#`-комментариев в теле подписки, проброс `FullXrayJSON`, защита от HTML/JSON-ошибок.
@@ -220,3 +220,14 @@ flutter build apk --release
   - **Единое разрешение активного сервера (`resolveActiveNode` в `app/lib/app/providers.dart`):** унифицированный фолбек `status.nodeId` → `status.serverName` (с приоритетом `settings.activeSubscriptionId` и нормализацией через `formatServerDisplayName`) → `settings.activeNodeId` → первый сервер, используемый в Home, Subscriptions и Desktop Tray (`main.dart`).
   - **Переразрешение сервера после диалога конфликта VPN (`connectSelected`) и синхронизация на десктопе (`_onBackendState` / `_syncActiveNodeFromService`):** после асинхронной проверки/разрешения стороннего VPN-конфликта `connectSelected` повторно разрешает выбранный узел (`_reResolveNode`) на случай фонового обновления подписки, а `VpnController` автоматически синхронизирует `active_node_id` / `active_subscription_id` из живого статуса службы.
   - **Тесты:** добавлены unit/integration-тесты `app/test/active_node_resolution_test.dart` и Go-тест `TestVpnStatusAndStartRequestServerNameJSON` в `core/ipc/server_test.go`. Версия `1.0.45+254` обновлена в `app/pubspec.yaml` и `app_update_service.dart`.
+- **`v1.0.46` (`1.0.46+255`, параметры Hysteria2 QUIC и автоподключение к быстрейшему серверу):**
+  - **Hysteria2 парсинг и миграция `finalmask.quicParams` (`core/parser/parser.go`, `core/configbuilder/builder.go`):** `udphop` перенесён из устаревшего `hysteriaSettings.udphop` в `finalmask.quicParams.udpHop` (с автоматической миграцией уже сохранённых в БД узлов), добавлен парсинг `upmbps`/`downmbps`/`congestion` (`brutalUp`, `brutalDown`, `congestion`), заданы `keepAlivePeriod: 10`, `maxIdleTimeout: 30` и `udpIdleTimeout: 120`; `disablePathMTUDiscovery: true` оставлен только для мобильных сетей (Android/iOS), на ПК PMTUD включён.
+  - **Увеличен UDP-таймаут `tun2socks` (`core/tun/t2s_safe.go`):** `tunnel.T().SetUDPTimeout(120 * time.Second)` предотвращает преждевременный разрыв долгих WebRTC/Discord UDP-сессий в паузах.
+  - **Кнопка «Выбрать быстрейший» (`app/lib/app/providers.dart`):** `pickFastestNode()` теперь не только выбирает сервер с минимальным пингом, но и сразу вызывает `connectSelected(nodeId: best.id)` (подключает или переключает).
+- **`v1.0.47` (`1.0.47+256`, кастомный `core/hy2` и 1 МБ UDP-буферы gVisor — фикс демок Discord и пиков пинга на Hysteria2):**
+  - **Собственный Hysteria2 транспорт и прокси (`core/hy2/dialer.go`, `core/hy2/client.go`, `core/hy2/defrag.go`):** в `LoadXrayConfig` (`upgradeHysteriaOutbounds`) все `hysteria`-аутбаунды переподключаются на наш транспорт `frieren-hysteria` поверх встроенного `apernet/quic-go`, устраняя два жёстких ограничения стокового `xray-core`:
+    - `MaxDatagramFrameSize = 16384` (вместо захардкоженных в Xray `1200` байт) — Hysteria2-сервер отправляет 1200–1350 Б видеопакеты Discord WebRTC целиком в одной QUIC-датаграмме без фрагментации.
+    - 64-слотовый `MultiDefragger` с TTL 5с (вместо 1-слотового `Defragger` в Xray, который сбрасывал перемешанные фрагменты видеопотока).
+    - Буферы OS UDP-сокета `SetReadBuffer` / `SetWriteBuffer` подняты до **4 МБ** (устраняет 64 КБ дропы Winsock и скачки пинга в войсе), очередь UDP-пакетов `udpMessageChanSize = 4096`.
+  - **gVisor UDP-форвардер с 1 МБ буферами (`core/tun/t2s_safe.go`) и MTU `1500` на десктопе (`core/tun/tun.go`):** заменён дефолтный 32 КБ UDP-форвардер `tun2socks` на `installLargeBufferUDPForwarder` (1 МБ на ПК / 512 КБ на мобилках), а десктопный TUN MTU возвращён на `1500` для приёма полных входящих пакетов.
+  - **Тесты:** добавлены `TestMultiDefraggerHandlesInterleavedVideoPackets` (`core/hy2/hy2_test.go`) и `TestLoadXrayConfigUpgradesHysteriaAndStartsCore` (`core/configbuilder/builder_test.go`). Версия `1.0.47+256` обновлена в `app/pubspec.yaml` и `app_update_service.dart`.
