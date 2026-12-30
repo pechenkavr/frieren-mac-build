@@ -11,12 +11,16 @@ import (
 	"runtime"
 	"strings"
 
+	"frieren.vpn/core/hy2"
 	"frieren.vpn/core/types"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/common/serial"
 	core "github.com/xtls/xray-core/core"
 	xconf "github.com/xtls/xray-core/infra/conf"
+	proxyhy "github.com/xtls/xray-core/proxy/hysteria"
 	xtls "github.com/xtls/xray-core/transport/internet/tls"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 // BuildXrayConfig generates a complete, valid Xray-core JSON configuration
@@ -221,6 +225,7 @@ func LoadXrayConfig(req types.StartRequest) (*core.Config, []byte, error) {
 	if wantAllowInsecure {
 		applyAllowInsecureToConfig(xrayCfg)
 	}
+	upgradeHysteriaOutbounds(xrayCfg)
 	return xrayCfg, cfgBytes, nil
 }
 
@@ -668,6 +673,49 @@ func outboundHasAllowInsecure(raw json.RawMessage) bool {
 func applyAllowInsecureToConfig(cfg *core.Config) {
 	for _, ob := range cfg.Outbound {
 		applyAllowInsecureToOutbound(ob)
+	}
+}
+
+// upgradeHysteriaOutbounds rewires stock Xray Hysteria2 outbounds to our core/hy2
+// transport+proxy (16 KiB MaxDatagramFrameSize, 64-slot MultiDefragger, 4 MiB UDP
+// socket buffers, 4096-deep UDP channel, 10s QUIC keepalive) so Discord screen share
+// and WebRTC voice run smoothly without fragmentation drops or ping spikes.
+func upgradeHysteriaOutbounds(cfg *core.Config) {
+	if cfg == nil {
+		return
+	}
+	for _, ob := range cfg.Outbound {
+		if ob == nil || ob.ProxySettings == nil || ob.SenderSettings == nil {
+			continue
+		}
+		proxyInst, err := ob.ProxySettings.GetInstance()
+		if err != nil {
+			continue
+		}
+		hc, ok := proxyInst.(*proxyhy.ClientConfig)
+		if !ok {
+			continue
+		}
+		senderInst, err := ob.SenderSettings.GetInstance()
+		if err != nil {
+			continue
+		}
+		sc, ok := senderInst.(*proxyman.SenderConfig)
+		if !ok || sc.StreamSettings == nil || !strings.EqualFold(sc.StreamSettings.ProtocolName, "hysteria") {
+			continue
+		}
+		raw, err := proto.Marshal(hc)
+		if err != nil {
+			continue
+		}
+		sc.StreamSettings.ProtocolName = hy2.ProtocolName
+		for _, ts := range sc.StreamSettings.TransportSettings {
+			if strings.EqualFold(ts.ProtocolName, "hysteria") {
+				ts.ProtocolName = hy2.ProtocolName
+			}
+		}
+		ob.SenderSettings = serial.ToTypedMessage(sc)
+		ob.ProxySettings = serial.ToTypedMessage(&wrapperspb.BytesValue{Value: raw})
 	}
 }
 

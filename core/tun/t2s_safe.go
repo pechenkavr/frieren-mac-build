@@ -8,6 +8,7 @@ import (
 	"time"
 
 	t2s_core "github.com/xjasonlyu/tun2socks/v2/core"
+	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
 	"github.com/xjasonlyu/tun2socks/v2/core/device"
 	"github.com/xjasonlyu/tun2socks/v2/core/device/fdbased"
 	t2s_tun "github.com/xjasonlyu/tun2socks/v2/core/device/tun"
@@ -16,7 +17,10 @@ import (
 	t2s_log "github.com/xjasonlyu/tun2socks/v2/log"
 	"github.com/xjasonlyu/tun2socks/v2/proxy/socks5"
 	"github.com/xjasonlyu/tun2socks/v2/tunnel"
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
+	"gvisor.dev/gvisor/pkg/waiter"
 )
 
 type t2sInstance struct {
@@ -79,8 +83,44 @@ func startTun2Socks(ifName string, tunFD int, mtu int, socksPort int) (*t2sInsta
 		dev.Close()
 		return nil, fmt.Errorf("create tun2socks stack: %w", err)
 	}
+	// Replace tun2socks's default UDP forwarder (which leaves gVisor at 32 KiB UDP
+	// receive/send buffers) with a 1 MiB buffer forwarder for high-bitrate Discord/WebRTC video.
+	installLargeBufferUDPForwarder(stk, tunnel.T(), int64(maxBuf/2))
 
 	return &t2sInstance{dev: dev, stk: stk}, nil
+}
+
+type largeBufUDPConn struct {
+	*gonet.UDPConn
+	id stack.TransportEndpointID
+}
+
+func (c *largeBufUDPConn) ID() stack.TransportEndpointID {
+	return c.id
+}
+
+func installLargeBufferUDPForwarder(s *stack.Stack, h adapter.TransportHandler, bufBytes int64) {
+	if bufBytes < 256*1024 {
+		bufBytes = 256 * 1024
+	}
+	f := udp.NewForwarder(s, func(r *udp.ForwarderRequest) bool {
+		var (
+			wq waiter.Queue
+			id = r.ID()
+		)
+		ep, err := r.CreateEndpoint(&wq)
+		if err != nil {
+			return false
+		}
+		ep.SocketOptions().SetReceiveBufferSize(bufBytes, false)
+		ep.SocketOptions().SetSendBufferSize(bufBytes, false)
+		h.HandleUDP(&largeBufUDPConn{
+			UDPConn: gonet.NewUDPConn(&wq, ep),
+			id:      id,
+		})
+		return true
+	})
+	s.SetTransportProtocolHandler(udp.ProtocolNumber, f.HandlePacket)
 }
 
 func (inst *t2sInstance) Close() {

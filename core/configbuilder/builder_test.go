@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"frieren.vpn/core/types"
+	core "github.com/xtls/xray-core/core"
 	_ "github.com/xtls/xray-core/main/distro/all"
 )
 
@@ -512,4 +513,33 @@ func TestBuildXrayConfigUDPMuxAndFragmentGuardsAndIPv6(t *testing.T) {
 	if len(exHosts) != 2 || exHosts[0] != "1.1.1.1" || exHosts[1] != "1.0.0.1" {
 		t.Fatalf("expected comma-separated DnsHosts split into slice, got %v", exHosts)
 	}
+}
+
+func TestLoadXrayConfigUpgradesHysteriaAndStartsCore(t *testing.T) {
+	hyOut := json.RawMessage(`{
+		"tag": "proxy",
+		"protocol": "hysteria",
+		"settings": {"version": 2, "address": "1.2.3.4", "port": 443},
+		"streamSettings": {
+			"network": "hysteria",
+			"security": "tls",
+			"hysteriaSettings": {"version": 2, "auth": "secret"},
+			"tlsSettings": {"serverName": "hy.example.com", "alpn": ["h3"], "allowInsecure": true}
+		}
+	}`)
+	xrayCfg, _, err := LoadXrayConfig(types.StartRequest{
+		NodeID:       99,
+		TunnelMode:   types.TunnelModeSystemProxy,
+		OutboundJSON: hyOut,
+		Routing:      types.RoutingConfig{GlobalProxy: true},
+		Advanced:     types.AdvancedConfig{DisableLog: true},
+	})
+	if err != nil {
+		t.Fatalf("LoadXrayConfig for hysteria failed: %v", err)
+	}
+	inst, err := core.New(xrayCfg)
+	if err != nil {
+		t.Fatalf("core.New(upgraded hysteria) failed: %v", err)
+	}
+	_ = inst.Close()
 }
