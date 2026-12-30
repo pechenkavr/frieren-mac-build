@@ -52,6 +52,15 @@ jobs:
           lipo -create -output build/frieren-service build/frieren-service-arm64 build/frieren-service-amd64
           chmod +x build/frieren-service
 
+          SB_VER="1.14.12"
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/sing-box-${SB_VER}-darwin-arm64.tar.gz" -o build/sb-arm64.tar.gz
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/sing-box-${SB_VER}-darwin-amd64.tar.gz" -o build/sb-amd64.tar.gz
+          tar -xzf build/sb-arm64.tar.gz -C build
+          tar -xzf build/sb-amd64.tar.gz -C build
+          lipo -create -output build/sing-box "build/sing-box-${SB_VER}-darwin-arm64/sing-box" "build/sing-box-${SB_VER}-darwin-amd64/sing-box"
+          chmod +x build/sing-box
+          rm -rf build/sb-*.tar.gz "build/sing-box-${SB_VER}-darwin-"*
+
       - name: Cache Flutter SDK
         uses: actions/cache@v4
         with:
@@ -176,6 +185,10 @@ jobs:
           mkdir -p "$APP_BUNDLE/Contents/Resources/core"
           cp ../core/build/frieren-service "$APP_BUNDLE/Contents/Resources/core/"
           chmod +x "$APP_BUNDLE/Contents/Resources/core/frieren-service"
+          if [ -f ../core/build/sing-box ]; then
+            cp ../core/build/sing-box "$APP_BUNDLE/Contents/Resources/core/"
+            chmod +x "$APP_BUNDLE/Contents/Resources/core/sing-box"
+          fi
           lipo -info "$APP_BUNDLE/Contents/MacOS/"* || true
 
           mkdir -p ../dmg_root
@@ -183,6 +196,9 @@ jobs:
           STAGED_APP="../dmg_root/FrierenVPN App.app"
           xattr -cr "$STAGED_APP" || true
           codesign --force --sign - "$STAGED_APP/Contents/Resources/core/frieren-service"
+          if [ -f "$STAGED_APP/Contents/Resources/core/sing-box" ]; then
+            codesign --force --sign - "$STAGED_APP/Contents/Resources/core/sing-box"
+          fi
           codesign --force --deep --sign - "$STAGED_APP"
           codesign --verify --deep --strict --verbose=2 "$STAGED_APP"
 

@@ -33,6 +33,7 @@ RestartApplications=no
 Source: "..\..\app\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\core\build\frieren-service.exe"; DestDir: "{app}\core"; Flags: ignoreversion
 Source: "..\..\core\build\wintun.dll"; DestDir: "{app}\core"; Flags: ignoreversion
+Source: "..\..\core\build\sing-box.exe"; DestDir: "{app}\core"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\..\assets\geo\*"; DestDir: "{app}\geo"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Registry]
@@ -58,6 +59,7 @@ Filename: "{app}\frieren_vpn.exe"; Description: "Запустить FrierenVPN A
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/F /IM frieren_vpn.exe /T"; Flags: runhidden
 Filename: "taskkill.exe"; Parameters: "/F /IM frieren-service.exe /T"; Flags: runhidden
+Filename: "taskkill.exe"; Parameters: "/F /IM sing-box.exe /T"; Flags: runhidden
 Filename: "sc.exe"; Parameters: "stop FrierenVpnService"; Flags: runhidden
 Filename: "sc.exe"; Parameters: "delete FrierenVpnService"; Flags: runhidden
 
@@ -69,6 +71,7 @@ begin
   Exec('sc.exe', 'stop FrierenVpnService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('sc.exe', 'delete FrierenVpnService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM frieren-service.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM sing-box.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM frieren_vpn.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('route.exe', 'delete 0.0.0.0 mask 128.0.0.0 172.29.0.2', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('route.exe', 'delete 128.0.0.0 mask 128.0.0.0 172.29.0.2', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);

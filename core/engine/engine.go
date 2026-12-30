@@ -14,6 +14,7 @@ import (
 
 	"frieren.vpn/core/configbuilder"
 	"frieren.vpn/core/geo"
+	"frieren.vpn/core/singbox"
 	"frieren.vpn/core/sysproxy"
 	"frieren.vpn/core/types"
 	xlog "github.com/xtls/xray-core/common/log"
@@ -75,6 +76,7 @@ type Engine struct {
 	cancelMu    sync.Mutex
 	startCancel context.CancelFunc
 	inst        *core.Instance
+	sbRunner    *singbox.Runner
 	tun         TunBridge
 	cb          Callbacks
 	status      types.VpnStatus
@@ -223,7 +225,7 @@ func (e *Engine) Start(req types.StartRequest) error {
 		}
 	}()
 
-	if e.inst != nil || (e.status.State != types.StateDisconnected && e.status.State != "") {
+	if e.inst != nil || e.sbRunner != nil || (e.status.State != types.StateDisconnected && e.status.State != "") {
 		_ = e.stopLocked()
 		// Allow OS/WinTUN/NLA adapter & socket teardown to settle cleanly before switching servers.
 		time.Sleep(220 * time.Millisecond)
@@ -235,6 +237,51 @@ func (e *Engine) Start(req types.StartRequest) error {
 		ServerName: req.ServerName,
 		TunnelMode: req.TunnelMode,
 	})
+
+	// Sing-box external engine path (Desktop TUN with mixed stack + local mixed proxy)
+	if req.TunnelMode == types.TunnelModeSingBox {
+		_ = sysproxy.DisableIfLocal()
+		mixedPort := singbox.PickFreePort(req.Advanced.HTTPPort)
+		clashPort := singbox.PickFreePort(0)
+		sbCfg, sbErr := singbox.BuildConfig(req, mixedPort, clashPort)
+		if sbErr != nil {
+			e.emitErrorLocked("SINGBOX_CONFIG_ERROR", sbErr.Error())
+			return sbErr
+		}
+		if err := e.checkStartAbortedLocked(startCtx, nil); err != nil {
+			return err
+		}
+		runner, runErr := singbox.Start(
+			startCtx,
+			sbCfg,
+			mixedPort,
+			clashPort,
+			e.AppendLog,
+			func(st types.TrafficStats) {
+				if e.cb != nil {
+					e.cb.OnStats(st)
+				}
+			},
+		)
+		if runErr != nil {
+			e.emitErrorLocked("SINGBOX_START_ERROR", runErr.Error())
+			return runErr
+		}
+		e.sbRunner = runner
+		e.lastRx = 0
+		e.lastTx = 0
+		e.emitStateLocked(types.VpnStatus{
+			State:       types.StateConnected,
+			ConnectedAt: time.Now().Unix(),
+			NodeID:      req.NodeID,
+			ServerName:  req.ServerName,
+			TunnelMode:  req.TunnelMode,
+			SocksPort:   mixedPort,
+			HTTPPort:    mixedPort,
+		})
+		e.AppendLog("info", "core", fmt.Sprintf("Туннель Sing-box запущен (нода #%d, Mixed:%d)", req.NodeID, mixedPort))
+		return nil
+	}
 
 	e.ensureGeoAssetsLocked(&req)
 
@@ -455,7 +502,7 @@ func (e *Engine) AppendLog(level, source, message string) {
 }
 
 func (e *Engine) stopLocked() error {
-	if e.status.State == types.StateDisconnected && e.inst == nil {
+	if e.status.State == types.StateDisconnected && e.inst == nil && e.sbRunner == nil {
 		_ = sysproxy.Disable()
 		return nil
 	}
@@ -468,6 +515,10 @@ func (e *Engine) stopLocked() error {
 	if e.cancel != nil {
 		e.cancel()
 		e.cancel = nil
+	}
+	if e.sbRunner != nil {
+		_ = e.sbRunner.Stop()
+		e.sbRunner = nil
 	}
 	if e.tun != nil {
 		_ = e.tun.Stop()

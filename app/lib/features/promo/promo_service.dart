@@ -214,11 +214,10 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
               onTap: () => _openWebsite(ref, sStr),
               child: Container(
                 padding:
-                    const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 decoration: BoxDecoration(
-                  color: tokens.subtleSurface,
+                  color: tokens.manaViolet,
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: tokens.cardBorder),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -226,15 +225,15 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
                     Icon(
                       Icons.public_rounded,
                       size: 14,
-                      color: tokens.mutedText,
+                      color: Theme.of(context).colorScheme.onPrimary,
                     ),
                     const SizedBox(width: 4),
                     Text(
                       sStr.isEn ? 'Site' : 'Сайт',
                       style: TextStyle(
                         fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: Theme.of(context).colorScheme.onSurface,
+                        fontWeight: FontWeight.w700,
+                        color: Theme.of(context).colorScheme.onPrimary,
                       ),
                     ),
                   ],
@@ -360,18 +359,17 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
               const SizedBox(width: 8),
               Expanded(
                 flex: 3,
-                child: OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
+                child: FilledButton.icon(
+                  style: FilledButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                    side: BorderSide(color: tokens.cardBorder),
                   ),
                   onPressed: () => _openWebsite(ref, sStr),
-                  icon: Icon(Icons.public_rounded, size: 15, color: Theme.of(context).colorScheme.onSurface),
+                  icon: const Icon(Icons.public_rounded, size: 15),
                   label: const Text(
                     'site.frieren.lol',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    style: TextStyle(fontSize: 12),
                   ),
                 ),
               ),

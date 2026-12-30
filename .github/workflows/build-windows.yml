@@ -59,6 +59,14 @@ jobs:
             Remove-Item -Recurse -Force build\wintun_tmp, build\wintun.zip
           }
 
+          if (-not (Test-Path build\sing-box.exe)) {
+            $sbVer = "1.14.12"
+            Invoke-WebRequest -Uri "https://github.com/SagerNet/sing-box/releases/download/v$sbVer/sing-box-$sbVer-windows-amd64.zip" -OutFile build\sing-box.zip
+            Expand-Archive -Path build\sing-box.zip -DestinationPath build\sb_tmp -Force
+            Copy-Item "build\sb_tmp\sing-box-$sbVer-windows-amd64\sing-box.exe" build\sing-box.exe -Force
+            Remove-Item -Recurse -Force build\sb_tmp, build\sing-box.zip
+          }
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:

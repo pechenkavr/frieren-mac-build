@@ -107,7 +107,7 @@ jobs:
         run: |
           go mod tidy
           mkdir -p ../app/android/app/libs
-          gomobile bind -androidapi 24 -target=android/arm64,android/arm,android/amd64 -o ../app/android/app/libs/libfrierencore.aar ./cmd/mobile
+          gomobile bind -androidapi 24 -target=android/arm64 -ldflags="-s -w" -o ../app/android/app/libs/libfrierencore.aar ./cmd/mobile
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -184,6 +184,7 @@ jobs:
           echo "EFFECTIVE_BUILD_NUM=$BUILD_NUM" >> "$GITHUB_ENV"
           flutter pub get
           flutter build apk --release \
+            --target-platform android-arm64 \
             --build-name="$REL_VER" \
             --build-number="$BUILD_NUM" \
             --dart-define="FRIEREN_APP_VERSION=$REL_VER" \
@@ -291,6 +292,12 @@ jobs:
           go mod tidy
           mkdir -p build
           GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o build/frieren-service ./cmd/service
+          SB_VER="1.14.12"
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/v${SB_VER}/sing-box-${SB_VER}-linux-amd64.tar.gz" -o build/sb-linux.tar.gz
+          tar -xzf build/sb-linux.tar.gz -C build
+          cp "build/sing-box-${SB_VER}-linux-amd64/sing-box" build/sing-box
+          chmod +x build/sing-box
+          rm -rf build/sb-linux.tar.gz "build/sing-box-${SB_VER}-linux-amd64"
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -323,6 +330,10 @@ jobs:
           cp -r build/linux/x64/release/bundle/* "$PKG_DIR/opt/frieren-vpn-app/"
           cp ../core/build/frieren-service "$PKG_DIR/opt/frieren-vpn-app/core/"
           chmod +x "$PKG_DIR/opt/frieren-vpn-app/core/frieren-service"
+          if [ -f ../core/build/sing-box ]; then
+            cp ../core/build/sing-box "$PKG_DIR/opt/frieren-vpn-app/core/"
+            chmod +x "$PKG_DIR/opt/frieren-vpn-app/core/sing-box"
+          fi
           cp assets/icons/app_icon.jpg "$PKG_DIR/usr/share/pixmaps/frieren-vpn-app.jpg"
 
           cat > "$PKG_DIR/usr/bin/frieren-vpn-app" <<'EOF'

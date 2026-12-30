@@ -26,6 +26,7 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
   bool _loading = false;
   final Set<int> _refreshingSubIds = {};
   final Set<int> _pingingSubIds = {};
+  final Set<int> _pingingNodeIds = {};
   String _search = '';
 
   Future<void> _refreshSub(SubscriptionModel sub) async {
@@ -52,6 +53,17 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
     } catch (_) {
     } finally {
       if (mounted) setState(() => _pingingSubIds.remove(sub.id));
+    }
+  }
+
+  Future<void> _pingNode(ServerNodeModel node) async {
+    if (_pingingNodeIds.contains(node.id)) return;
+    setState(() => _pingingNodeIds.add(node.id));
+    try {
+      await ref.read(vpnControllerProvider).pingSingleNode(node.id);
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _pingingNodeIds.remove(node.id));
     }
   }
 
@@ -410,8 +422,10 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                       tokens: tokens,
                       isPinging: _pingingSubIds.contains(sub.id),
                       isRefreshing: _refreshingSubIds.contains(sub.id),
+                      pingingNodeIds: _pingingNodeIds,
                       initiallyExpanded: subs.length == 1,
                       onPing: () => _pingSub(sub),
+                      onPingNode: _pingNode,
                       onRefresh: sub.url == null ? null : () => _refreshSub(sub),
                       onDelete: () => ref
                           .read(vpnControllerProvider)
@@ -449,6 +463,8 @@ class _SubscriptionCard extends StatelessWidget {
   final VoidCallback? onRefresh;
   final Future<void> Function() onDelete;
   final ValueChanged<ServerNodeModel> onSelectNode;
+  final Set<int> pingingNodeIds;
+  final ValueChanged<ServerNodeModel>? onPingNode;
 
   const _SubscriptionCard({
     required this.sub,
@@ -458,8 +474,10 @@ class _SubscriptionCard extends StatelessWidget {
     required this.tokens,
     this.isPinging = false,
     this.isRefreshing = false,
+    this.pingingNodeIds = const {},
     this.initiallyExpanded = false,
     this.onPing,
+    this.onPingNode,
     this.onRefresh,
     required this.onDelete,
     required this.onSelectNode,
@@ -637,7 +655,57 @@ class _SubscriptionCard extends StatelessWidget {
                         );
                       },
                     ),
-                  if (n.lastPingMs != null) _PingBadge(ms: n.lastPingMs!, display: pingDisplay),
+                  Tooltip(
+                    message: sStr.isEn
+                        ? 'Tap to test server ping'
+                        : 'Нажмите для проверки пинга',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(99),
+                      onTap: onPingNode == null || pingingNodeIds.contains(n.id)
+                          ? null
+                          : () => onPingNode!(n),
+                      child: pingingNodeIds.contains(n.id)
+                          ? Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: tokens.subtleSurface,
+                                borderRadius: BorderRadius.circular(99),
+                                border: Border.all(color: tokens.cardBorder),
+                              ),
+                              child: const SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.6,
+                                ),
+                              ),
+                            )
+                          : (n.lastPingMs != null
+                              ? _PingBadge(
+                                  ms: n.lastPingMs!,
+                                  display: pingDisplay,
+                                )
+                              : Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: tokens.subtleSurface,
+                                    borderRadius: BorderRadius.circular(99),
+                                    border: Border.all(color: tokens.cardBorder),
+                                  ),
+                                  child: Icon(
+                                    Icons.speed_rounded,
+                                    size: 13,
+                                    color: tokens.mutedText,
+                                  ),
+                                )),
+                    ),
+                  ),
                 ],
               ),
               onTap: () => onSelectNode(n),
@@ -682,15 +750,34 @@ class _PingBadge extends StatelessWidget {
       );
     }
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(99),
-      ),
-      child: Text(
-        ok ? '$ms ms' : 'ERR',
-        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: color),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(color: color.withValues(alpha: 0.24)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              ok ? '$ms ms' : 'ERR',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              Icons.refresh_rounded,
+              size: 11,
+              color: color.withValues(alpha: 0.72),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -39,6 +39,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final Set<int> _pingingSubIds = {};
   final Set<int> _pingingNodeIds = {};
   final Set<int> _collapsedSubIds = {};
+  String _lastTunEngine = 'tun';
   String _search = '';
   Timer? _sessionTimer;
   final ValueNotifier<Duration> _elapsed = ValueNotifier(Duration.zero);
@@ -615,6 +616,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   modeLabel: switch (settings?.tunnelMode ?? 'tun') {
                     'system_proxy' => 'Proxy',
                     'xray_tun' => 'Xray TUN',
+                    'sing_box' => 'Sing-box',
                     _ => 'TUN',
                   },
                   isEn: sStr.isEn,
@@ -624,24 +626,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     Platform.isLinux ||
                     Platform.isMacOS) ...[
                   const SizedBox(height: 8),
-                  MotionSegmentedBar(
-                    labels: const ['TUN', 'Xray TUN', 'Proxy'],
-                    icons: const [
-                      Icons.lan_rounded,
-                      Icons.bolt_rounded,
-                      Icons.http_rounded,
-                    ],
-                    selectedIndex: switch (settings?.tunnelMode ?? 'tun') {
-                      'xray_tun' => 1,
-                      'system_proxy' => 2,
-                      _ => 0,
-                    },
-                    onChanged: (idx) {
-                      final nextMode = switch (idx) {
-                        1 => 'xray_tun',
-                        2 => 'system_proxy',
-                        _ => 'tun',
-                      };
+                  _TunnelModeQuickBar(
+                    currentMode: settings?.tunnelMode ?? 'tun',
+                    lastTunEngine: _lastTunEngine,
+                    isEn: sStr.isEn,
+                    onSelectMode: (nextMode) {
+                      if (nextMode != 'system_proxy') {
+                        setState(() => _lastTunEngine = nextMode);
+                      }
                       _switchTunnelMode(nextMode, isConnected);
                     },
                   ),
@@ -1557,6 +1549,280 @@ class _LevitatingThroneHeroState extends State<_LevitatingThroneHero>
   }
 }
 
+class _TunnelModeQuickBar extends StatelessWidget {
+  final String currentMode;
+  final String lastTunEngine;
+  final bool isEn;
+  final ValueChanged<String> onSelectMode;
+
+  const _TunnelModeQuickBar({
+    required this.currentMode,
+    required this.lastTunEngine,
+    required this.isEn,
+    required this.onSelectMode,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = Theme.of(context).extension<FrierenThemeTokens>()!;
+    final isProxy = currentMode == 'system_proxy';
+    final activeTun = isProxy ? lastTunEngine : currentMode;
+
+    final (tunLabel, tunIcon) = switch (activeTun) {
+      'xray_tun' => ('Xray TUN', Icons.bolt_rounded),
+      'sing_box' => ('Sing-box', Icons.hub_rounded),
+      _ => ('TUN', Icons.lan_rounded),
+    };
+
+    return Container(
+      height: 38,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: Theme.of(context).scaffoldBackgroundColor.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: tokens.cardBorder),
+      ),
+      child: Row(
+        children: [
+          // Left slot: active TUN engine + compact dropdown chevron to switch TUN engine
+          Expanded(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              decoration: BoxDecoration(
+                color: !isProxy ? tokens.subtleSurface : Colors.transparent,
+                borderRadius: BorderRadius.circular(8),
+                border: !isProxy
+                    ? Border.all(
+                        color: tokens.manaViolet.withValues(alpha: 0.45),
+                      )
+                    : null,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          if (isProxy) {
+                            onSelectMode(activeTun);
+                          }
+                        },
+                        child: Center(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                tunIcon,
+                                size: 15,
+                                color: !isProxy
+                                    ? Theme.of(context).colorScheme.onSurface
+                                    : tokens.mutedText,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  tunLabel,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: !isProxy
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                    color: !isProxy
+                                        ? Theme.of(context)
+                                            .colorScheme
+                                            .onSurface
+                                        : tokens.mutedText,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: isEn ? 'Choose TUN engine' : 'Выбрать движок TUN',
+                    padding: EdgeInsets.zero,
+                    offset: const Offset(0, 36),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(color: tokens.cardBorder),
+                    ),
+                    color: Theme.of(context).cardColor,
+                    onSelected: onSelectMode,
+                    itemBuilder: (ctx) => [
+                      _engineMenuItem(
+                        ctx,
+                        tokens,
+                        value: 'tun',
+                        selected: activeTun == 'tun',
+                        icon: Icons.lan_rounded,
+                        title: 'TUN',
+                        subtitle: isEn
+                            ? 'gVisor TUN (standard)'
+                            : 'gVisor TUN (стандартный)',
+                      ),
+                      _engineMenuItem(
+                        ctx,
+                        tokens,
+                        value: 'xray_tun',
+                        selected: activeTun == 'xray_tun',
+                        icon: Icons.bolt_rounded,
+                        title: 'Xray TUN',
+                        subtitle: isEn
+                            ? 'Native Xray TUN (Full-Cone UDP)'
+                            : 'Нативный Xray TUN (Full-Cone UDP)',
+                      ),
+                      _engineMenuItem(
+                        ctx,
+                        tokens,
+                        value: 'sing_box',
+                        selected: activeTun == 'sing_box',
+                        icon: Icons.hub_rounded,
+                        title: 'Sing-box',
+                        subtitle: isEn
+                            ? 'Sing-box engine (mixed stack)'
+                            : 'Движок Sing-box (mixed stack)',
+                      ),
+                    ],
+                    child: Container(
+                      height: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      decoration: BoxDecoration(
+                        border: Border(
+                          left: BorderSide(
+                            color: !isProxy
+                                ? tokens.cardBorder.withValues(alpha: 0.7)
+                                : Colors.transparent,
+                          ),
+                        ),
+                      ),
+                      child: Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 16,
+                        color: !isProxy
+                            ? Theme.of(context).colorScheme.onSurface
+                            : tokens.mutedText,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
+          // Right slot: System Proxy
+          Expanded(
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => onSelectMode('system_proxy'),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  decoration: BoxDecoration(
+                    color: isProxy ? tokens.subtleSurface : Colors.transparent,
+                    borderRadius: BorderRadius.circular(8),
+                    border: isProxy
+                        ? Border.all(
+                            color: tokens.manaViolet.withValues(alpha: 0.45),
+                          )
+                        : null,
+                  ),
+                  child: Center(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.http_rounded,
+                          size: 16,
+                          color: isProxy
+                              ? Theme.of(context).colorScheme.onSurface
+                              : tokens.mutedText,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          'Proxy',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight:
+                                isProxy ? FontWeight.w700 : FontWeight.w500,
+                            color: isProxy
+                                ? Theme.of(context).colorScheme.onSurface
+                                : tokens.mutedText,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  PopupMenuItem<String> _engineMenuItem(
+    BuildContext context,
+    FrierenThemeTokens tokens, {
+    required String value,
+    required bool selected,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+  }) {
+    return PopupMenuItem<String>(
+      value: value,
+      child: Row(
+        children: [
+          Icon(
+            icon,
+            size: 16,
+            color: selected
+                ? Theme.of(context).colorScheme.onSurface
+                : tokens.mutedText,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+                Text(
+                  subtitle,
+                  style: TextStyle(fontSize: 11, color: tokens.mutedText),
+                ),
+              ],
+            ),
+          ),
+          if (selected)
+            Icon(
+              Icons.check_rounded,
+              size: 16,
+              color: tokens.livePulse,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _PingPill extends StatelessWidget {
   final int ms;
   final String display;
@@ -1571,25 +1837,43 @@ class _PingPill extends StatelessWidget {
             ? tokens.livePulse
             : tokens.staffGold;
     if (display == 'icon') {
-      return Icon(
-        ms > 0 ? Icons.check_circle_rounded : Icons.error_rounded,
-        size: 16,
-        color: color,
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: Icon(
+          ms > 0 ? Icons.check_circle_rounded : Icons.error_rounded,
+          size: 16,
+          color: color,
+        ),
       );
     }
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Text(
-        ms <= 0 ? 'ERR' : '$ms ms',
-        style: TextStyle(
-          fontFamily: 'monospace',
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          color: color,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: color.withValues(alpha: 0.24)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              ms <= 0 ? 'ERR' : '$ms ms',
+              style: TextStyle(
+                fontFamily: 'monospace',
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: color,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              Icons.refresh_rounded,
+              size: 11,
+              color: color.withValues(alpha: 0.72),
+            ),
+          ],
         ),
       ),
     );
