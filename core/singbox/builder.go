@@ -52,16 +52,15 @@ func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, erro
 	}
 
 	// DNS servers (sing-box 1.12+/1.14 typed format):
-	// Always use reliable UDP:53 for direct (default_domain_resolver) so providers passing
-	// DomesticDNSType=DoH + DomesticDNSIP=77.88.8.8 never try HTTPS on port 443 of a UDP-only DNS!
-	// For remote DNS routed via "detour": "proxy", UDP:53 to 1.1.1.1 is fast and already encrypted inside the tunnel.
+	// Route all client DNS queries through "remote" (UDP:53 via "detour": "proxy").
+	// On Windows with strict_route=true, raw direct UDP:53 (e.g. 77.88.8.8:53) is blocked/trapped
+	// by strict_route/WFP and causes 10s "context deadline exceeded" timeouts for .ru domains.
+	// Resolving via remote (1.1.1.1 over the encrypted VPN tunnel) resolves .ru domains in ~30ms,
+	// while actual TCP/UDP traffic to .ru domains STILL goes directly via route.rules ("outbound": "direct").
+	// "direct" uses type="local" solely as default_domain_resolver fallback for outbounds.
 	remoteIP := strings.TrimSpace(req.DNS.RemoteIP)
 	if net.ParseIP(remoteIP) == nil {
 		remoteIP = "1.1.1.1"
-	}
-	domesticIP := strings.TrimSpace(req.DNS.DomesticIP)
-	if net.ParseIP(domesticIP) == nil {
-		domesticIP = "77.88.8.8"
 	}
 	remoteDNS := map[string]any{
 		"tag":         "remote",
@@ -71,10 +70,8 @@ func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, erro
 		"detour":      "proxy",
 	}
 	directDNS := map[string]any{
-		"tag":         "direct",
-		"type":        "udp",
-		"server":      domesticIP,
-		"server_port": 53,
+		"tag":  "direct",
+		"type": "local",
 	}
 
 	// TUN inbound: use distinct IPv4 (172.30.0.1/30) and IPv6 (fdfe:dcba:9877::1/126)
@@ -86,14 +83,13 @@ func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, erro
 		mtu = 1400
 	}
 	tunInbound := map[string]any{
-		"type":                  "tun",
-		"tag":                   "tun-in",
-		"address":               tunAddrs,
-		"mtu":                   mtu,
-		"auto_route":            true,
-		"strict_route":          true,
-		"route_exclude_address": []string{domesticIP + "/32"},
-		"stack":                 "mixed",
+		"type":         "tun",
+		"tag":          "tun-in",
+		"address":      tunAddrs,
+		"mtu":          mtu,
+		"auto_route":   true,
+		"strict_route": true,
+		"stack":        "mixed",
 	}
 	if runtime.GOOS != "darwin" {
 		tunInbound["interface_name"] = "FrierenSingBox"
@@ -168,19 +164,11 @@ func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, erro
 		directDnsSuffixes = append(directDnsSuffixes, ruSuffixes...)
 	}
 
+	// Keep dnsRules empty so all client DNS queries use "remote" (via proxy tunnel),
+	// avoiding Windows strict_route UDP:53 blocks while route.rules still send .ru traffic direct.
 	dnsRules := []map[string]any{}
-	if len(directDnsDomains) > 0 {
-		dnsRules = append(dnsRules, map[string]any{
-			"domain": directDnsDomains,
-			"server": "direct",
-		})
-	}
-	if len(directDnsSuffixes) > 0 {
-		dnsRules = append(dnsRules, map[string]any{
-			"domain_suffix": directDnsSuffixes,
-			"server":        "direct",
-		})
-	}
+	_ = directDnsDomains
+	_ = directDnsSuffixes
 
 	routeFinal := "proxy"
 	if !req.Routing.GlobalProxy || (perAppMode == "allow" && needFindProcess) {
