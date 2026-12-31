@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -207,12 +208,14 @@ func Start(
 	}
 }
 
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+
 func (r *Runner) readPipe(pipe io.Reader) {
 	sc := bufio.NewScanner(pipe)
 	buf := make([]byte, 0, 16*1024)
 	sc.Buffer(buf, 256*1024)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+		line := strings.TrimSpace(ansiEscapeRe.ReplaceAllString(sc.Text(), ""))
 		if line == "" {
 			continue
 		}

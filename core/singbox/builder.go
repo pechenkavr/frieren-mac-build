@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
@@ -26,15 +25,57 @@ func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, erro
 		return nil, err
 	}
 
+	// Pre-resolve proxy server domain into IPv4 when available (preserves TLS/Reality server_name)
+	if proxyOutbound != nil {
+		if srv, ok := proxyOutbound["server"].(string); ok && srv != "" && net.ParseIP(srv) == nil {
+			if ips, found := req.DNS.ResolvedHosts[srv]; found && len(ips) > 0 {
+				proxyOutbound["server"] = ips[0]
+			}
+		}
+	}
+	if wgEndpoint != nil {
+		if peers, ok := wgEndpoint["peers"].([]any); ok && len(peers) > 0 {
+			if p0, ok := peers[0].(map[string]any); ok {
+				if srv, ok := p0["address"].(string); ok && srv != "" && net.ParseIP(srv) == nil {
+					if ips, found := req.DNS.ResolvedHosts[srv]; found && len(ips) > 0 {
+						p0["address"] = ips[0]
+					}
+				}
+			}
+		}
+	}
+
 	ipv6Enabled := strings.EqualFold(req.Advanced.IPv6Mode, "enable")
 	dnsStrategy := "ipv4_only"
 	if ipv6Enabled {
 		dnsStrategy = "prefer_ipv4"
 	}
 
-	// DNS servers (sing-box 1.12+/1.14 typed format)
-	remoteDNS := buildDNSServer("remote", req.DNS.RemoteType, req.DNS.RemoteDomain, req.DNS.RemoteIP, "1.1.1.1", "proxy")
-	directDNS := buildDNSServer("direct", req.DNS.DomesticType, req.DNS.DomesticDomain, req.DNS.DomesticIP, "77.88.8.8", "")
+	// DNS servers (sing-box 1.12+/1.14 typed format):
+	// Always use reliable UDP:53 for direct (default_domain_resolver) so providers passing
+	// DomesticDNSType=DoH + DomesticDNSIP=77.88.8.8 never try HTTPS on port 443 of a UDP-only DNS!
+	// For remote DNS routed via "detour": "proxy", UDP:53 to 1.1.1.1 is fast and already encrypted inside the tunnel.
+	remoteIP := strings.TrimSpace(req.DNS.RemoteIP)
+	if net.ParseIP(remoteIP) == nil {
+		remoteIP = "1.1.1.1"
+	}
+	domesticIP := strings.TrimSpace(req.DNS.DomesticIP)
+	if net.ParseIP(domesticIP) == nil {
+		domesticIP = "77.88.8.8"
+	}
+	remoteDNS := map[string]any{
+		"tag":         "remote",
+		"type":        "udp",
+		"server":      remoteIP,
+		"server_port": 53,
+		"detour":      "proxy",
+	}
+	directDNS := map[string]any{
+		"tag":         "direct",
+		"type":        "udp",
+		"server":      domesticIP,
+		"server_port": 53,
+	}
 
 	// TUN inbound: use distinct subnet 172.30.0.1/30 to avoid NDIS collision with FrierenTUN (172.29.0.1/30).
 	// Always capture IPv6 too so we can reject IPv6 cleanly when IPv6 is disabled (preventing dual-stack leaks).
@@ -201,60 +242,6 @@ func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, erro
 	}
 
 	return json.MarshalIndent(cfg, "", "  ")
-}
-
-func buildDNSServer(tag, dnsType, domain, ip, fallbackIP, detour string) map[string]any {
-	kind := strings.ToLower(strings.TrimSpace(dnsType))
-	cleanIP := strings.TrimSpace(ip)
-	if net.ParseIP(cleanIP) == nil {
-		cleanIP = fallbackIP
-	}
-	srv := map[string]any{
-		"tag":    tag,
-		"server": cleanIP,
-	}
-	if detour != "" {
-		srv["detour"] = detour
-	}
-
-	switch kind {
-	case "dou", "udp", "":
-		if tag == "remote" && kind == "" {
-			srv["type"] = "https"
-			srv["path"] = "/dns-query"
-		} else {
-			srv["type"] = "udp"
-		}
-	case "dot", "tls":
-		srv["type"] = "tls"
-		if domain != "" {
-			host := strings.TrimSpace(domain)
-			if u, err := url.Parse(host); err == nil && u.Hostname() != "" {
-				host = u.Hostname()
-			}
-			if host != "" && net.ParseIP(host) == nil {
-				srv["tls"] = map[string]any{"server_name": host}
-			}
-		}
-	case "doh", "https":
-		srv["type"] = "https"
-		if u, err := url.Parse(strings.TrimSpace(domain)); err == nil && u.Hostname() != "" {
-			if u.Path != "" && u.Path != "/" {
-				srv["path"] = u.Path
-			}
-			if net.ParseIP(u.Hostname()) == nil {
-				srv["tls"] = map[string]any{"server_name": u.Hostname()}
-				// If custom DoH URL hostname doesn't match default IP, let sing-box resolve via direct
-				if strings.TrimSpace(ip) == "" {
-					srv["server"] = u.Hostname()
-					srv["domain_resolver"] = "direct"
-				}
-			}
-		}
-	default:
-		srv["type"] = "udp"
-	}
-	return srv
 }
 
 func orderRulesByRouteOrder(rules []types.RoutingRule, routeOrder string) []types.RoutingRule {

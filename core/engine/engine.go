@@ -245,6 +245,7 @@ func (e *Engine) Start(req types.StartRequest) error {
 	// Sing-box external engine path (Desktop TUN with mixed stack + local mixed proxy)
 	if req.TunnelMode == types.TunnelModeSingBox {
 		_ = sysproxy.DisableIfLocal()
+		e.preResolveTunHostsLocked(startCtx, &req)
 		mixedPort := singbox.PickFreePort(req.Advanced.HTTPPort)
 		clashPort := singbox.PickFreePort(0)
 		sbCfg, sbErr := singbox.BuildConfig(req, mixedPort, clashPort)

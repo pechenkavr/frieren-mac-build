@@ -1,12 +1,19 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../../app/l10n/app_strings.dart';
 import '../../app/providers.dart';
 import '../../app/theme/frieren_motion.dart';
 import '../../app/theme/frieren_theme.dart';
 import '../../core_bridge/dto/models.dart';
+import '../about/app_update_service.dart';
 
 class LogsScreen extends ConsumerStatefulWidget {
   const LogsScreen({super.key});
@@ -45,6 +52,77 @@ class _LogsScreenState extends ConsumerState<LogsScreen> {
       } else {
         _pageController.jumpToPage(clamped);
       }
+    }
+  }
+
+  Future<void> _exportJson(List<LogEntryDto> entries, AppStrings sStr) async {
+    final now = DateTime.now();
+    final stamp =
+        '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}-${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
+    final fileName = 'frieren-logs-$stamp.json';
+    final settings = ref.read(settingsProvider).valueOrNull;
+    final status = ref.read(vpnStatusProvider).valueOrNull;
+
+    final payload = <String, dynamic>{
+      'app_version': FrierenAppMeta.appVersionDisplay,
+      'platform': Platform.operatingSystem,
+      'tunnel_mode': settings?.tunnelMode ?? 'tun',
+      'vpn_state': status?.state.name ?? 'disconnected',
+      'server': status?.serverName ?? '',
+      'filter_tab': _tabKeys[_tabIndex],
+      'exported_at': now.toIso8601String(),
+      'count': entries.length,
+      'logs': [
+        for (final e in entries)
+          {
+            'timestamp': e.timestamp,
+            'time': DateTime.fromMillisecondsSinceEpoch(e.timestamp * 1000)
+                .toIso8601String(),
+            'level': e.level,
+            'source': e.source,
+            'message': e.message,
+          },
+      ],
+    };
+    final jsonText = const JsonEncoder.withIndent('  ').convert(payload);
+
+    try {
+      String? targetPath;
+      if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+        targetPath = await FilePicker.platform.saveFile(
+          dialogTitle: sStr.isEn ? 'Save logs as JSON' : 'Сохранить логи в JSON',
+          fileName: fileName,
+          type: FileType.custom,
+          allowedExtensions: const ['json'],
+        );
+        if (targetPath == null || targetPath.trim().isEmpty) return;
+      } else {
+        final dir = await getExternalStorageDirectory() ??
+            await getApplicationDocumentsDirectory();
+        targetPath = p.join(dir.path, fileName);
+      }
+      await File(targetPath).writeAsString(jsonText, flush: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            sStr.isEn
+                ? 'Logs saved: $targetPath'
+                : 'Логи сохранены: $targetPath',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            sStr.isEn
+                ? 'Failed to save logs: $e'
+                : 'Ошибка сохранения логов: $e',
+          ),
+        ),
+      );
     }
   }
 
@@ -172,6 +250,14 @@ class _LogsScreenState extends ConsumerState<LogsScreen> {
                   ),
                 ),
               const SizedBox(width: 6),
+              IconButton(
+                tooltip: sStr.isEn ? 'Export JSON' : 'Скачать JSON',
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.download_rounded, size: 19),
+                onPressed: currentFiltered.isEmpty
+                    ? null
+                    : () => _exportJson(currentFiltered, sStr),
+              ),
               IconButton(
                 tooltip: sStr.copyLogs,
                 visualDensity: VisualDensity.compact,
