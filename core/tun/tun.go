@@ -106,7 +106,7 @@ func (b *Bridge) ConfigureOnly(cfg types.StartRequest) error {
 		case "linux":
 			ifName = "frieren0"
 		default:
-			ifName = "FrierenTUN"
+			ifName = "FrierenXrayTUN"
 		}
 	}
 

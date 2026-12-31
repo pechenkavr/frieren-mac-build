@@ -77,9 +77,10 @@ func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, erro
 		"server_port": 53,
 	}
 
-	// TUN inbound: use distinct subnet 172.30.0.1/30 to avoid NDIS collision with FrierenTUN (172.29.0.1/30).
-	// Always capture IPv6 too so we can reject IPv6 cleanly when IPv6 is disabled (preventing dual-stack leaks).
-	tunAddrs := []string{"172.30.0.1/30", "fdfe:dcba:9876::1/126"}
+	// TUN inbound: use distinct IPv4 (172.30.0.1/30) and IPv6 (fdfe:dcba:9877::1/126)
+	// subnets to avoid Windows NDIS/NetIO collisions with FrierenTUN (172.29.0.1/30, 9876::1)
+	// and FrierenXrayTUN (172.29.1.1/30, 9878::1).
+	tunAddrs := []string{"172.30.0.1/30", "fdfe:dcba:9877::1/126"}
 	mtu := req.Tun.MTU
 	if mtu < 1280 || mtu > 9000 {
 		mtu = 1400

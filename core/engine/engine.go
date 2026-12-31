@@ -354,6 +354,7 @@ func (e *Engine) Start(req types.StartRequest) error {
 	xlog.RegisterHandler(xrayLogBridge{eng: e})
 
 	if err := inst.Start(); err != nil {
+		closeXrayTunInbound(inst)
 		_ = inst.Close()
 		e.emitErrorLocked("XRAY_START_ERROR", err.Error())
 		return err
@@ -381,6 +382,7 @@ func (e *Engine) Start(req types.StartRequest) error {
 		}
 		if cfgOnly, ok := e.tun.(nativeTunConfigurator); ok {
 			if err := cfgOnly.ConfigureOnly(req); err != nil {
+				closeXrayTunInbound(inst)
 				_ = inst.Close()
 				e.emitErrorLocked("TUN_START_ERROR", err.Error())
 				return err
@@ -401,6 +403,7 @@ func (e *Engine) Start(req types.StartRequest) error {
 			_ = e.tun.Stop()
 		}
 		_ = sysproxy.DisableIfLocal()
+		closeXrayTunInbound(inst)
 		_ = inst.Close()
 		hy2.CloseAll()
 		return e.handleAbortedStartErrLocked(err)
@@ -437,6 +440,7 @@ func (e *Engine) Start(req types.StartRequest) error {
 func (e *Engine) checkStartAbortedLocked(ctx context.Context, inst *core.Instance) error {
 	if err := ctx.Err(); err != nil {
 		if inst != nil {
+			closeXrayTunInbound(inst)
 			_ = inst.Close()
 		}
 		return e.handleAbortedStartErrLocked(err)
@@ -542,6 +546,7 @@ func (e *Engine) stopLocked() error {
 	_ = sysproxy.DisableIfLocal()
 
 	if e.inst != nil {
+		closeXrayTunInbound(e.inst)
 		_ = e.inst.Close()
 		e.inst = nil
 	}

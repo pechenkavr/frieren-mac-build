@@ -197,7 +197,14 @@ func buildXrayConfigInternal(req types.StartRequest, omitInbounds bool) ([]byte,
 		},
 	}
 	if req.TunnelMode == types.TunnelModeXrayTun {
-		ifName := nonEmpty(req.Tun.InterfaceName, "FrierenTUN")
+		defaultIf := "FrierenXrayTUN"
+		switch runtime.GOOS {
+		case "darwin":
+			defaultIf = "utun"
+		case "linux":
+			defaultIf = "frieren0"
+		}
+		ifName := nonEmpty(req.Tun.InterfaceName, defaultIf)
 		mtu := req.Tun.MTU
 		if mtu <= 0 {
 			mtu = 1500

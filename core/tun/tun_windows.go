@@ -24,7 +24,36 @@ const (
 	tunLocalIP = "172.29.0.1"
 	tunMask    = "255.255.255.252"
 	tunGateway = "172.29.0.2"
+	tunIPv6    = "fdfe:dcba:9876::1"
+
+	xrayTunLocalIP = "172.29.1.1"
+	xrayTunGateway = "172.29.1.2"
+	xrayTunIPv6    = "fdfe:dcba:9878::1"
 )
+
+func tunSubnetsForInterface(ifName string) (localIP, gateway, ipv6 string) {
+	if strings.EqualFold(strings.TrimSpace(ifName), "FrierenXrayTUN") {
+		return xrayTunLocalIP, xrayTunGateway, xrayTunIPv6
+	}
+	return tunLocalIP, tunGateway, tunIPv6
+}
+
+func interfaceHasIP(ifName, wantIP string) bool {
+	inf, err := net.InterfaceByName(ifName)
+	if err != nil {
+		return false
+	}
+	addrs, err := inf.Addrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP != nil && ipNet.IP.String() == wantIP {
+			return true
+		}
+	}
+	return false
+}
 
 var (
 	bypassMu     sync.Mutex
@@ -122,20 +151,28 @@ func configurePlatformTun(ifName string, cfg types.StartRequest, onLog func(leve
 	savePersistedRoutesLocked(ifName, tunIdx, bypassRoutes)
 	bypassMu.Unlock()
 
+	localIP, gwIP, v6IP := tunSubnetsForInterface(ifName)
+
+	// Clear any stale IPv4 address on this adapter before assigning static IP (prevents netsh "The object already exists").
+	_ = hiddenCmd("netsh", "interface", "ipv4", "delete", "address", "name="+ifName, "addr="+localIP, "store=active").Run()
+	_ = hiddenCmd("netsh", "interface", "ipv4", "delete", "address", "name="+ifName, "addr="+localIP).Run()
+
 	if out, err := hiddenCmd("netsh", "interface", "ipv4", "set", "address",
-		"name="+ifName, "source=static", "addr="+tunLocalIP, "mask="+tunMask, "store=active").CombinedOutput(); err != nil {
-		// Retry without store=active on older Windows builds
-		if out2, err2 := hiddenCmd("netsh", "interface", "ipv4", "set", "address",
-			"name="+ifName, "source=static", "addr="+tunLocalIP, "mask="+tunMask).CombinedOutput(); err2 != nil {
-			cleanupPlatformTun(ifName)
-			return fmt.Errorf("netsh set address: %v (%s / %s)", err2, strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
+		"name="+ifName, "source=static", "addr="+localIP, "mask="+tunMask, "store=active").CombinedOutput(); err != nil {
+		// Retry without store=active on older Windows builds, unless the IP is already bound to this interface.
+		if !interfaceHasIP(ifName, localIP) {
+			if out2, err2 := hiddenCmd("netsh", "interface", "ipv4", "set", "address",
+				"name="+ifName, "source=static", "addr="+localIP, "mask="+tunMask).CombinedOutput(); err2 != nil && !interfaceHasIP(ifName, localIP) {
+				cleanupPlatformTun(ifName)
+				return fmt.Errorf("netsh set address: %v (%s / %s)", err2, strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
+			}
 		}
 	}
 
 	// Point Windows system DNS inside the TUN subnet so all DNS queries hit tun2socks -> Xray dns-out / FakeDNS.
 	if out, err := hiddenCmd("netsh", "interface", "ipv4", "set", "dnsservers",
-		"name="+ifName, "source=static", "address="+tunGateway, "validate=no").CombinedOutput(); err != nil {
-		logf("warn", "netsh set dnsservers (%s): %v (%s)", tunGateway, err, strings.TrimSpace(string(out)))
+		"name="+ifName, "source=static", "address="+gwIP, "validate=no").CombinedOutput(); err != nil {
+		logf("warn", "netsh set dnsservers (%s): %v (%s)", gwIP, err, strings.TrimSpace(string(out)))
 	}
 
 	if cfg.Tun.MTU > 0 {
@@ -152,11 +189,11 @@ func configurePlatformTun(ifName string, cfg types.StartRequest, onLog func(leve
 		{"128.0.0.0/1", "128.0.0.0"},
 	}
 	for _, h := range halves {
-		_ = hiddenCmd("route", "delete", h.dest, "mask", "128.0.0.0", tunGateway).Run()
-		routeCmd := hiddenCmd("route", "add", h.dest, "mask", "128.0.0.0", tunGateway, "metric", "5", "IF", tunIdx)
+		_ = hiddenCmd("route", "delete", h.dest, "mask", "128.0.0.0", gwIP).Run()
+		routeCmd := hiddenCmd("route", "add", h.dest, "mask", "128.0.0.0", gwIP, "metric", "5", "IF", tunIdx)
 		if out, err := routeCmd.CombinedOutput(); err != nil {
 			nCmd := hiddenCmd("netsh", "interface", "ipv4", "add", "route",
-				"prefix="+h.prefix, "interface="+ifName, "nexthop="+tunGateway, "metric=5", "store=active")
+				"prefix="+h.prefix, "interface="+ifName, "nexthop="+gwIP, "metric=5", "store=active")
 			if out2, err2 := nCmd.CombinedOutput(); err2 != nil {
 				cleanupPlatformTun(ifName)
 				return fmt.Errorf("add TUN route %s failed: route(%v: %s) / netsh(%v: %s)",
@@ -168,14 +205,16 @@ func configurePlatformTun(ifName string, cfg types.StartRequest, onLog func(leve
 	_ = hiddenCmd("ipconfig", "/flushdns").Run()
 
 	// Capture IPv6 default routes inside WinTUN (preventing ChatGPT/game IPv6 leaks on Russian ISPs).
+	_ = hiddenCmd("netsh", "interface", "ipv6", "delete", "address",
+		"interface="+ifName, "address="+v6IP, "store=active").Run()
 	_ = hiddenCmd("netsh", "interface", "ipv6", "add", "address",
-		"interface="+ifName, "address=fdfe:dcba:9876::1/126", "store=active").Run()
+		"interface="+ifName, "address="+v6IP+"/126", "store=active").Run()
 	_ = hiddenCmd("netsh", "interface", "ipv6", "add", "route",
 		"prefix=::/1", "interface="+ifName, "metric=5", "store=active").Run()
 	_ = hiddenCmd("netsh", "interface", "ipv6", "add", "route",
 		"prefix=8000::/1", "interface="+ifName, "metric=5", "store=active").Run()
 
-	logf("info", "TUN маршруты применены (%s idx=%s, ip=%s/30, dns=%s, ipv6=protected)", ifName, tunIdx, tunLocalIP, tunGateway)
+	logf("info", "TUN маршруты применены (%s idx=%s, ip=%s/30, dns=%s, ipv6=protected)", ifName, tunIdx, localIP, gwIP)
 	return nil
 }
 
@@ -226,25 +265,35 @@ func cleanupStalePlatformTun() {
 }
 
 func deleteTunRoutes(ifName, tunIdx string, bypass []string) {
-	_ = hiddenCmd("route", "delete", "0.0.0.0", "mask", "128.0.0.0", tunGateway).Run()
-	_ = hiddenCmd("route", "delete", "128.0.0.0", "mask", "128.0.0.0", tunGateway).Run()
-
-	if tunIdx != "" {
-		_ = hiddenCmd("route", "delete", "0.0.0.0", "mask", "128.0.0.0", tunGateway, "IF", tunIdx).Run()
-		_ = hiddenCmd("route", "delete", "128.0.0.0", "mask", "128.0.0.0", tunGateway, "IF", tunIdx).Run()
+	for _, gw := range []string{tunGateway, xrayTunGateway} {
+		_ = hiddenCmd("route", "delete", "0.0.0.0", "mask", "128.0.0.0", gw).Run()
+		_ = hiddenCmd("route", "delete", "128.0.0.0", "mask", "128.0.0.0", gw).Run()
+		if tunIdx != "" {
+			_ = hiddenCmd("route", "delete", "0.0.0.0", "mask", "128.0.0.0", gw, "IF", tunIdx).Run()
+			_ = hiddenCmd("route", "delete", "128.0.0.0", "mask", "128.0.0.0", gw, "IF", tunIdx).Run()
+		}
 	}
-	for _, name := range []string{ifName, "FrierenTUN"} {
-		if strings.TrimSpace(name) == "" {
+
+	seen := map[string]bool{}
+	for _, name := range []string{ifName, "FrierenTUN", "FrierenXrayTUN"} {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
 			continue
 		}
+		seen[name] = true
+		localIP, gwIP, v6IP := tunSubnetsForInterface(name)
 		for _, prefix := range []string{"0.0.0.0/1", "128.0.0.0/1"} {
 			_ = hiddenCmd("netsh", "interface", "ipv4", "delete", "route",
-				prefix, name, tunGateway).Run()
+				prefix, name, gwIP).Run()
 		}
 		for _, prefix := range []string{"::/1", "8000::/1"} {
 			_ = hiddenCmd("netsh", "interface", "ipv6", "delete", "route",
 				prefix, name).Run()
 		}
+		_ = hiddenCmd("netsh", "interface", "ipv4", "delete", "address",
+			"name="+name, "addr="+localIP, "store=active").Run()
+		_ = hiddenCmd("netsh", "interface", "ipv6", "delete", "address",
+			"interface="+name, "address="+v6IP, "store=active").Run()
 	}
 	for _, ip := range bypass {
 		_ = hiddenCmd("route", "delete", ip).Run()
@@ -285,7 +334,7 @@ func detectDefaultGateway() (gw string, ifName string, ifIdx string, err error) 
 
 	ifaces, _ := net.Interfaces()
 	for _, c := range cands {
-		if strings.HasPrefix(c.localIP, "172.19.") || strings.HasPrefix(c.localIP, "172.29.") {
+		if strings.HasPrefix(c.localIP, "172.19.") || strings.HasPrefix(c.localIP, "172.29.") || strings.HasPrefix(c.localIP, "172.30.") {
 			continue
 		}
 		for _, inf := range ifaces {
@@ -309,7 +358,7 @@ func detectDefaultGateway() (gw string, ifName string, ifIdx string, err error) 
 	}
 
 	for _, c := range cands {
-		if !strings.HasPrefix(c.localIP, "172.19.") && !strings.HasPrefix(c.localIP, "172.29.") {
+		if !strings.HasPrefix(c.localIP, "172.19.") && !strings.HasPrefix(c.localIP, "172.29.") && !strings.HasPrefix(c.localIP, "172.30.") {
 			return c.gw, "", "", nil
 		}
 	}
