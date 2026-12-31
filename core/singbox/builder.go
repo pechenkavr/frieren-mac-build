@@ -85,13 +85,14 @@ func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, erro
 		mtu = 1400
 	}
 	tunInbound := map[string]any{
-		"type":         "tun",
-		"tag":          "tun-in",
-		"address":      tunAddrs,
-		"mtu":          mtu,
-		"auto_route":   true,
-		"strict_route": true,
-		"stack":        "mixed",
+		"type":                  "tun",
+		"tag":                   "tun-in",
+		"address":               tunAddrs,
+		"mtu":                   mtu,
+		"auto_route":            true,
+		"strict_route":          true,
+		"route_exclude_address": []string{domesticIP + "/32"},
+		"stack":                 "mixed",
 	}
 	if runtime.GOOS != "darwin" {
 		tunInbound["interface_name"] = "FrierenSingBox"

@@ -85,7 +85,7 @@ func DetectConflicts(frierenActive bool) types.ConflictReport {
 	}
 
 	taskCmd := exec.Command("tasklist", "/FO", "CSV", "/NH")
-	taskCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	taskCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	if out, err := taskCmd.Output(); err == nil {
 		r := csv.NewReader(strings.NewReader(string(out)))
 		rows, _ := r.ReadAll()
@@ -150,7 +150,7 @@ func ResolveConflicts() error {
 	rep := DetectConflicts(false)
 	for _, proc := range rep.Processes {
 		killCmd := exec.Command("taskkill", "/F", "/IM", proc, "/T")
-		killCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		killCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 		_ = killCmd.Run()
 	}
 	if rep.ProxyServer != "" {
