@@ -120,8 +120,21 @@ func ParseInput(raw string, localHWID string) types.ParseResult {
 	// 4. Raw JSON (HappRoutingProfile, Xray config/array, or sing-box JSON)
 	if strings.HasPrefix(input, "{") || strings.HasPrefix(input, "[") {
 		if strings.HasPrefix(input, "{") {
+			var probe map[string]any
+			isProxyConfig := false
+			if json.Unmarshal([]byte(input), &probe) == nil {
+				for _, k := range []string{"outbounds", "protocol", "type", "inbounds"} {
+					if _, exists := probe[k]; exists {
+						isProxyConfig = true
+						break
+					}
+				}
+			}
 			var rp types.HappRoutingProfile
-			if err := json.Unmarshal([]byte(input), &rp); err == nil && (rp.Name != "" || len(rp.DirectSites) > 0 || len(rp.ProxySites) > 0 || len(rp.DirectIP) > 0) {
+			if !isProxyConfig && json.Unmarshal([]byte(input), &rp) == nil &&
+				(len(rp.DirectSites) > 0 || len(rp.ProxySites) > 0 || len(rp.BlockSites) > 0 ||
+					len(rp.DirectIP) > 0 || len(rp.ProxyIP) > 0 || len(rp.BlockIP) > 0 ||
+					rp.RouteOrder != "" || rp.GlobalProxy != "" || rp.RemoteDNSDomain != "") {
 				return types.ParseResult{
 					Type:           "routing",
 					RoutingProfile: &rp,
@@ -866,6 +879,9 @@ func parseVLESS(raw string) (types.ParsedNode, error) {
 	if err != nil {
 		return types.ParsedNode{}, err
 	}
+	if u.User == nil || u.User.Username() == "" {
+		return types.ParsedNode{}, fmt.Errorf("missing vless user id")
+	}
 	uuid := u.User.Username()
 	host := u.Hostname()
 	if host == "" {
@@ -982,6 +998,9 @@ func parseVMess(raw string) (types.ParsedNode, error) {
 		u, err := url.Parse(raw)
 		if err != nil {
 			return types.ParsedNode{}, err
+		}
+		if u.User == nil || u.User.Username() == "" {
+			return types.ParsedNode{}, fmt.Errorf("missing vmess user id")
 		}
 		q := u.Query()
 		host := u.Hostname()

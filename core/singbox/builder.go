@@ -13,12 +13,15 @@ import (
 )
 
 // BuildConfig converts a FrierenVPN StartRequest (carrying an Xray outbound JSON)
-// into a sing-box v1.12+/v1.14+ JSON configuration with TUN + local mixed proxy + Clash API.
+// into a sing-box v1.13+/v1.14+ JSON configuration with TUN + local mixed proxy + Clash API.
 func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, error) {
+	if len(req.FullXrayJSON) > 0 {
+		return nil, fmt.Errorf("конфигурация Full Xray JSON поддерживается только в режимах TUN и Xray TUN")
+	}
 	if mixedPort <= 0 {
 		mixedPort = 10809
 	}
-	proxyOutbound, err := convertXrayOutbound(req.OutboundJSON, req.Advanced.AllowInsecure)
+	proxyOutbound, wgEndpoint, err := convertXrayOutbound(req.OutboundJSON, req.Advanced.AllowInsecure)
 	if err != nil {
 		return nil, err
 	}
@@ -29,41 +32,13 @@ func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, erro
 		dnsStrategy = "prefer_ipv4"
 	}
 
-	// DNS servers (sing-box 1.12+ typed format)
-	remoteHost := strings.TrimSpace(req.DNS.RemoteIP)
-	if net.ParseIP(remoteHost) == nil {
-		remoteHost = "1.1.1.1"
-	}
-	domesticHost := strings.TrimSpace(req.DNS.DomesticIP)
-	if net.ParseIP(domesticHost) == nil {
-		domesticHost = "77.88.8.8"
-	}
+	// DNS servers (sing-box 1.12+/1.14 typed format)
+	remoteDNS := buildDNSServer("remote", req.DNS.RemoteType, req.DNS.RemoteDomain, req.DNS.RemoteIP, "1.1.1.1", "proxy")
+	directDNS := buildDNSServer("direct", req.DNS.DomesticType, req.DNS.DomesticDomain, req.DNS.DomesticIP, "77.88.8.8", "")
 
-	remoteDNS := map[string]any{
-		"tag":    "remote",
-		"type":   "https",
-		"server": remoteHost,
-		"detour": "proxy",
-	}
-	if strings.EqualFold(req.DNS.RemoteType, "DoU") {
-		remoteDNS["type"] = "udp"
-	} else if req.DNS.RemoteDomain != "" {
-		if u, uErr := url.Parse(req.DNS.RemoteDomain); uErr == nil && u.Path != "" && u.Path != "/" {
-			remoteDNS["path"] = u.Path
-		}
-	}
-
-	directDNS := map[string]any{
-		"tag":    "direct",
-		"type":   "udp",
-		"server": domesticHost,
-	}
-
-	// TUN inbound
-	tunAddrs := []string{"172.29.0.1/30"}
-	if ipv6Enabled {
-		tunAddrs = append(tunAddrs, "fdfe:dcba:9876::1/126")
-	}
+	// TUN inbound: use distinct subnet 172.30.0.1/30 to avoid NDIS collision with FrierenTUN (172.29.0.1/30).
+	// Always capture IPv6 too so we can reject IPv6 cleanly when IPv6 is disabled (preventing dual-stack leaks).
+	tunAddrs := []string{"172.30.0.1/30", "fdfe:dcba:9876::1/126"}
 	mtu := req.Tun.MTU
 	if mtu < 1280 || mtu > 9000 {
 		mtu = 1400
@@ -91,40 +66,107 @@ func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, erro
 		mixedInbound["listen"] = "0.0.0.0"
 	}
 
-	// Route rules (sing-box 1.12+ action syntax)
+	// Route rules (sing-box 1.12+/1.14 action syntax)
 	routeRules := []map[string]any{
 		{"action": "sniff"},
 		{"protocol": "dns", "action": "hijack-dns"},
 		{"ip_is_private": true, "outbound": "direct"},
 	}
+	if !ipv6Enabled {
+		routeRules = append(routeRules, map[string]any{
+			"ip_version": 6,
+			"action":     "reject",
+		})
+	}
 
-	var directRuSuffixes bool
-	if !req.Routing.GlobalProxy {
-		for _, r := range req.Routing.Rules {
-			rule := convertRoutingRule(r, &directRuSuffixes)
-			if rule != nil {
-				routeRules = append(routeRules, rule)
+	// Per-App split tunneling via native sing-box process_name rules (Desktop)
+	needFindProcess := false
+	perAppMode := strings.ToLower(strings.TrimSpace(req.PerApp.Mode))
+	if (perAppMode == "allow" || perAppMode == "bypass") && len(req.PerApp.Identifiers) > 0 {
+		var procs []string
+		for _, id := range req.PerApp.Identifiers {
+			if p := strings.TrimSpace(id); p != "" {
+				procs = append(procs, p)
 			}
 		}
-		if directRuSuffixes {
-			routeRules = append(routeRules, map[string]any{
-				"domain_suffix": []string{".ru", ".xn--p1ai", ".su", ".by"},
-				"outbound":      "direct",
-			})
+		if len(procs) > 0 {
+			needFindProcess = true
+			if perAppMode == "bypass" {
+				routeRules = append(routeRules, map[string]any{
+					"process_name": procs,
+					"outbound":     "direct",
+				})
+			} else {
+				routeRules = append(routeRules, map[string]any{
+					"process_name": procs,
+					"outbound":     "proxy",
+				})
+			}
 		}
 	}
 
-	dnsRules := []map[string]any{}
+	// Always apply routing rules (even when GlobalProxy == true, matching Xray configbuilder!)
+	var directRuSuffixes bool
+	var directDnsDomains []string
+	var directDnsSuffixes []string
+	orderedRules := orderRulesByRouteOrder(req.Routing.Rules, req.Routing.RouteOrder)
+	for _, r := range orderedRules {
+		rule := convertRoutingRule(r, &directRuSuffixes, &directDnsDomains, &directDnsSuffixes)
+		if rule != nil {
+			routeRules = append(routeRules, rule)
+		}
+	}
 	if directRuSuffixes {
+		ruSuffixes := []string{".ru", ".xn--p1ai", ".su", ".by"}
+		routeRules = append(routeRules, map[string]any{
+			"domain_suffix": ruSuffixes,
+			"outbound":      "direct",
+		})
+		directDnsSuffixes = append(directDnsSuffixes, ruSuffixes...)
+	}
+
+	dnsRules := []map[string]any{}
+	if len(directDnsDomains) > 0 {
 		dnsRules = append(dnsRules, map[string]any{
-			"domain_suffix": []string{".ru", ".xn--p1ai", ".su", ".by"},
+			"domain": directDnsDomains,
+			"server": "direct",
+		})
+	}
+	if len(directDnsSuffixes) > 0 {
+		dnsRules = append(dnsRules, map[string]any{
+			"domain_suffix": directDnsSuffixes,
 			"server":        "direct",
 		})
+	}
+
+	routeFinal := "proxy"
+	if !req.Routing.GlobalProxy || (perAppMode == "allow" && needFindProcess) {
+		routeFinal = "direct"
 	}
 
 	logLevel := "info"
 	if req.Advanced.DisableLog {
 		logLevel = "error"
+	}
+
+	outbounds := []any{
+		map[string]any{
+			"type": "direct",
+			"tag":  "direct",
+		},
+	}
+	if proxyOutbound != nil {
+		outbounds = append([]any{proxyOutbound}, outbounds...)
+	}
+
+	routeCfg := map[string]any{
+		"auto_detect_interface":   true,
+		"default_domain_resolver": "direct",
+		"final":                   routeFinal,
+		"rules":                   routeRules,
+	}
+	if needFindProcess {
+		routeCfg["find_process"] = true
 	}
 
 	cfg := map[string]any{
@@ -142,19 +184,12 @@ func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, erro
 			tunInbound,
 			mixedInbound,
 		},
-		"outbounds": []any{
-			proxyOutbound,
-			map[string]any{
-				"type": "direct",
-				"tag":  "direct",
-			},
-		},
-		"route": map[string]any{
-			"auto_detect_interface":   true,
-			"default_domain_resolver": "direct",
-			"final":                   "proxy",
-			"rules":                   routeRules,
-		},
+		"outbounds": outbounds,
+		"route":     routeCfg,
+	}
+
+	if wgEndpoint != nil {
+		cfg["endpoints"] = []any{wgEndpoint}
 	}
 
 	if clashPort > 0 {
@@ -168,7 +203,104 @@ func BuildConfig(req types.StartRequest, mixedPort, clashPort int) ([]byte, erro
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
-func convertRoutingRule(r types.RoutingRule, directRuSuffixes *bool) map[string]any {
+func buildDNSServer(tag, dnsType, domain, ip, fallbackIP, detour string) map[string]any {
+	kind := strings.ToLower(strings.TrimSpace(dnsType))
+	cleanIP := strings.TrimSpace(ip)
+	if net.ParseIP(cleanIP) == nil {
+		cleanIP = fallbackIP
+	}
+	srv := map[string]any{
+		"tag":    tag,
+		"server": cleanIP,
+	}
+	if detour != "" {
+		srv["detour"] = detour
+	}
+
+	switch kind {
+	case "dou", "udp", "":
+		if tag == "remote" && kind == "" {
+			srv["type"] = "https"
+			srv["path"] = "/dns-query"
+		} else {
+			srv["type"] = "udp"
+		}
+	case "dot", "tls":
+		srv["type"] = "tls"
+		if domain != "" {
+			host := strings.TrimSpace(domain)
+			if u, err := url.Parse(host); err == nil && u.Hostname() != "" {
+				host = u.Hostname()
+			}
+			if host != "" && net.ParseIP(host) == nil {
+				srv["tls"] = map[string]any{"server_name": host}
+			}
+		}
+	case "doh", "https":
+		srv["type"] = "https"
+		if u, err := url.Parse(strings.TrimSpace(domain)); err == nil && u.Hostname() != "" {
+			if u.Path != "" && u.Path != "/" {
+				srv["path"] = u.Path
+			}
+			if net.ParseIP(u.Hostname()) == nil {
+				srv["tls"] = map[string]any{"server_name": u.Hostname()}
+				// If custom DoH URL hostname doesn't match default IP, let sing-box resolve via direct
+				if strings.TrimSpace(ip) == "" {
+					srv["server"] = u.Hostname()
+					srv["domain_resolver"] = "direct"
+				}
+			}
+		}
+	default:
+		srv["type"] = "udp"
+	}
+	return srv
+}
+
+func orderRulesByRouteOrder(rules []types.RoutingRule, routeOrder string) []types.RoutingRule {
+	if len(rules) <= 1 || strings.TrimSpace(routeOrder) == "" {
+		return rules
+	}
+	parts := strings.Split(strings.ToLower(strings.TrimSpace(routeOrder)), "-")
+	rank := map[string]int{}
+	idx := 0
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "block" || p == "proxy" || p == "direct" {
+			if _, exists := rank[p]; !exists {
+				rank[p] = idx
+				idx++
+			}
+		}
+	}
+	if len(rank) == 0 {
+		return rules
+	}
+	buckets := make([][]types.RoutingRule, idx+1)
+	for _, rule := range rules {
+		act := strings.ToLower(strings.TrimSpace(rule.Action))
+		if act == "" {
+			act = "proxy"
+		}
+		if r, ok := rank[act]; ok {
+			buckets[r] = append(buckets[r], rule)
+		} else {
+			buckets[idx] = append(buckets[idx], rule)
+		}
+	}
+	out := make([]types.RoutingRule, 0, len(rules))
+	for _, b := range buckets {
+		out = append(out, b...)
+	}
+	return out
+}
+
+func convertRoutingRule(
+	r types.RoutingRule,
+	directRuSuffixes *bool,
+	directDnsDomains *[]string,
+	directDnsSuffixes *[]string,
+) map[string]any {
 	val := strings.TrimSpace(r.Value)
 	if val == "" {
 		return nil
@@ -188,16 +320,33 @@ func convertRoutingRule(r types.RoutingRule, directRuSuffixes *bool) map[string]
 	switch kind {
 	case "domain":
 		if strings.HasPrefix(val, "full:") {
-			rule["domain"] = []string{strings.TrimPrefix(val, "full:")}
+			d := strings.TrimPrefix(val, "full:")
+			rule["domain"] = []string{d}
+			if action == "direct" {
+				*directDnsDomains = append(*directDnsDomains, d)
+			}
 		} else if strings.HasPrefix(val, "regexp:") {
 			rule["domain_regex"] = []string{strings.TrimPrefix(val, "regexp:")}
 		} else if strings.HasPrefix(val, "keyword:") {
 			rule["domain_keyword"] = []string{strings.TrimPrefix(val, "keyword:")}
+		} else if strings.HasPrefix(val, "domain:") {
+			d := strings.TrimPrefix(val, "domain:")
+			rule["domain_suffix"] = []string{d}
+			if action == "direct" {
+				*directDnsSuffixes = append(*directDnsSuffixes, d)
+			}
 		} else {
-			rule["domain_suffix"] = []string{strings.TrimPrefix(val, "domain:")}
+			// Exact domain match (routing.go strips full: prefix for Type: "domain")
+			rule["domain"] = []string{val}
+			if action == "direct" {
+				*directDnsDomains = append(*directDnsDomains, val)
+			}
 		}
 	case "domain_suffix":
 		rule["domain_suffix"] = []string{val}
+		if action == "direct" {
+			*directDnsSuffixes = append(*directDnsSuffixes, val)
+		}
 	case "domain_keyword":
 		rule["domain_keyword"] = []string{val}
 	case "domain_regex":
@@ -231,13 +380,13 @@ func convertRoutingRule(r types.RoutingRule, directRuSuffixes *bool) map[string]
 	return rule
 }
 
-func convertXrayOutbound(raw json.RawMessage, globalAllowInsecure bool) (map[string]any, error) {
+func convertXrayOutbound(raw json.RawMessage, globalAllowInsecure bool) (outbound map[string]any, endpoint map[string]any, err error) {
 	if len(raw) == 0 {
-		return nil, fmt.Errorf("пустая конфигурация сервера")
+		return nil, nil, fmt.Errorf("пустая конфигурация сервера")
 	}
 	var ob map[string]any
 	if err := json.Unmarshal(raw, &ob); err != nil {
-		return nil, fmt.Errorf("ошибка разбора outbound JSON: %w", err)
+		return nil, nil, fmt.Errorf("ошибка разбора outbound JSON: %w", err)
 	}
 
 	proto := strings.ToLower(strVal(ob["protocol"]))
@@ -246,23 +395,31 @@ func convertXrayOutbound(raw json.RawMessage, globalAllowInsecure bool) (map[str
 
 	switch proto {
 	case "vless":
-		return convertVLESS(settings, stream, globalAllowInsecure)
+		o, e := convertVLESS(settings, stream, globalAllowInsecure)
+		return o, nil, e
 	case "hysteria", "hysteria2":
-		return convertHysteria2(settings, stream, globalAllowInsecure)
+		o, e := convertHysteria2(settings, stream, globalAllowInsecure)
+		return o, nil, e
 	case "vmess":
-		return convertVMess(settings, stream, globalAllowInsecure)
+		o, e := convertVMess(settings, stream, globalAllowInsecure)
+		return o, nil, e
 	case "trojan":
-		return convertTrojan(settings, stream, globalAllowInsecure)
+		o, e := convertTrojan(settings, stream, globalAllowInsecure)
+		return o, nil, e
 	case "shadowsocks":
-		return convertShadowsocks(settings)
+		o, e := convertShadowsocks(settings)
+		return o, nil, e
 	case "wireguard":
-		return convertWireGuard(settings)
+		ep, e := convertWireGuardEndpoint(settings)
+		return nil, ep, e
 	case "socks":
-		return convertSocksHTTP("socks", settings)
+		o, e := convertSocksHTTP("socks", settings)
+		return o, nil, e
 	case "http":
-		return convertSocksHTTP("http", settings)
+		o, e := convertSocksHTTP("http", settings)
+		return o, nil, e
 	default:
-		return nil, fmt.Errorf("протокол %q пока не поддерживается в режиме Sing-box (используйте TUN или Xray TUN)", proto)
+		return nil, nil, fmt.Errorf("протокол %q пока не поддерживается в режиме Sing-box (используйте TUN или Xray TUN)", proto)
 	}
 }
 
@@ -274,6 +431,9 @@ func convertVLESS(settings, stream map[string]any, globalAllowInsecure bool) (ma
 	user := firstMap(vnext, "users")
 	if user == nil {
 		return nil, fmt.Errorf("VLESS: отсутствует блок users")
+	}
+	if enc := strVal(user["encryption"]); enc != "" && !strings.EqualFold(enc, "none") {
+		return nil, fmt.Errorf("VLESS encryption (%s) не поддерживается в Sing-box — выберите TUN или Xray TUN", enc)
 	}
 
 	out := map[string]any{
@@ -309,19 +469,21 @@ func convertHysteria2(settings, stream map[string]any, globalAllowInsecure bool)
 	if password == "" {
 		password = strVal(settings["auth"])
 	}
-	if server == "" || port <= 0 {
-		return nil, fmt.Errorf("Hysteria2: не указан адрес или порт сервера")
+	if server == "" {
+		return nil, fmt.Errorf("Hysteria2: не указан адрес сервера")
 	}
 
 	out := map[string]any{
-		"type":        "hysteria2",
-		"tag":         "proxy",
-		"server":      server,
-		"server_port": port,
-		"password":    password,
+		"type":     "hysteria2",
+		"tag":      "proxy",
+		"server":   server,
+		"password": password,
 	}
 
-	// Check salamander obfs and udphop inside streamSettings.finalmask
+	var serverPorts []string
+	var hopInterval string
+
+	// Check salamander obfs, udphop, and brutal speeds inside streamSettings.finalmask
 	if stream != nil {
 		if fm, ok := stream["finalmask"].(map[string]any); ok {
 			if udpList, ok := fm["udp"].([]any); ok {
@@ -342,30 +504,106 @@ func convertHysteria2(settings, stream map[string]any, globalAllowInsecure bool)
 					}
 				}
 			}
+			if qp, ok := fm["quicParams"].(map[string]any); ok {
+				if upMbps := parseMbps(qp["brutalUp"]); upMbps > 0 {
+					out["up_mbps"] = upMbps
+				}
+				if downMbps := parseMbps(qp["brutalDown"]); downMbps > 0 {
+					out["down_mbps"] = downMbps
+				}
+				if uh, ok := qp["udpHop"].(map[string]any); ok {
+					if rawPorts := strVal(uh["ports"]); rawPorts != "" {
+						for _, seg := range strings.Split(rawPorts, ",") {
+							seg = strings.TrimSpace(seg)
+							if seg == "" {
+								continue
+							}
+							serverPorts = append(serverPorts, strings.ReplaceAll(seg, "-", ":"))
+						}
+					}
+					if iv := strVal(uh["interval"]); iv != "" {
+						if _, err := strconv.Atoi(iv); err == nil {
+							hopInterval = iv + "s"
+						} else {
+							hopInterval = iv
+						}
+					}
+				}
+			}
 		}
+	}
+
+	// Legacy settings fallback for obfs
+	if _, hasObfs := out["obfs"]; !hasObfs {
+		if obfsType := strVal(settings["obfs"]); strings.EqualFold(obfsType, "salamander") {
+			if pwd := strVal(settings["obfs_pwd"]); pwd != "" {
+				out["obfs"] = map[string]any{
+					"type":     "salamander",
+					"password": pwd,
+				}
+			}
+		}
+	}
+
+	if len(serverPorts) > 0 {
+		out["server_ports"] = serverPorts
+		if hopInterval != "" {
+			out["hop_interval"] = hopInterval
+		}
+	} else {
+		if port <= 0 {
+			return nil, fmt.Errorf("Hysteria2: не указан порт сервера")
+		}
+		out["server_port"] = port
 	}
 
 	tlsObj := map[string]any{
 		"enabled": true,
 		"alpn":    []string{"h3"},
 	}
+	insecure := globalAllowInsecure || boolVal(settings["insecure"])
+	if sni := strVal(settings["sni"]); sni != "" {
+		tlsObj["server_name"] = sni
+	}
 	if stream != nil {
 		if ts, ok := stream["tlsSettings"].(map[string]any); ok {
 			if sni := strVal(ts["serverName"]); sni != "" {
 				tlsObj["server_name"] = sni
 			}
-			if boolVal(ts["allowInsecure"]) || globalAllowInsecure {
-				tlsObj["insecure"] = true
+			if boolVal(ts["allowInsecure"]) {
+				insecure = true
 			}
 			if alpn := strSlice(ts["alpn"]); len(alpn) > 0 {
 				tlsObj["alpn"] = alpn
 			}
 		}
-	} else if globalAllowInsecure {
+	}
+	if insecure {
 		tlsObj["insecure"] = true
 	}
 	out["tls"] = tlsObj
 	return out, nil
+}
+
+func parseMbps(v any) int {
+	switch x := v.(type) {
+	case float64:
+		if x > 100000 {
+			return int(x / 125000) // bytes/s -> Mbps
+		}
+		return int(x)
+	case int:
+		return x
+	case string:
+		s := strings.ToLower(strings.TrimSpace(x))
+		s = strings.TrimSuffix(s, "mbps")
+		s = strings.TrimSuffix(s, "mb/s")
+		s = strings.TrimSpace(s)
+		n, _ := strconv.Atoi(s)
+		return n
+	default:
+		return 0
+	}
 }
 
 func convertVMess(settings, stream map[string]any, globalAllowInsecure bool) (map[string]any, error) {
@@ -429,7 +667,9 @@ func convertShadowsocks(settings map[string]any) (map[string]any, error) {
 	}, nil
 }
 
-func convertWireGuard(settings map[string]any) (map[string]any, error) {
+// convertWireGuardEndpoint emits sing-box v1.13+/v1.14 root "endpoints" format
+// (legacy outbounds[].type = "wireguard" was removed in sing-box 1.13).
+func convertWireGuardEndpoint(settings map[string]any) (map[string]any, error) {
 	peer := firstMap(settings, "peers")
 	if peer == nil {
 		return nil, fmt.Errorf("WireGuard: отсутствует блок peers")
@@ -440,19 +680,29 @@ func convertWireGuard(settings map[string]any) (map[string]any, error) {
 		return nil, fmt.Errorf("WireGuard: некорректный endpoint %q", endpoint)
 	}
 	port, _ := strconv.Atoi(portStr)
-	out := map[string]any{
-		"type":            "wireguard",
-		"tag":             "proxy",
-		"server":          host,
-		"server_port":     port,
-		"private_key":     strVal(settings["secretKey"]),
-		"peer_public_key": strVal(peer["publicKey"]),
-		"local_address":   strSlice(settings["address"]),
+	peerObj := map[string]any{
+		"address":     host,
+		"port":        port,
+		"public_key":  strVal(peer["publicKey"]),
+		"allowed_ips": []string{"0.0.0.0/0", "::/0"},
+	}
+	if psk := strVal(peer["preSharedKey"]); psk != "" {
+		peerObj["pre_shared_key"] = psk
+	}
+	if res, ok := settings["reserved"].([]any); ok && len(res) > 0 {
+		peerObj["reserved"] = res
+	}
+	ep := map[string]any{
+		"type":        "wireguard",
+		"tag":         "proxy",
+		"address":     strSlice(settings["address"]),
+		"private_key": strVal(settings["secretKey"]),
+		"peers":       []any{peerObj},
 	}
 	if mtu := intVal(settings["mtu"]); mtu > 0 {
-		out["mtu"] = mtu
+		ep["mtu"] = mtu
 	}
-	return out, nil
+	return ep, nil
 }
 
 func convertSocksHTTP(kind string, settings map[string]any) (map[string]any, error) {
@@ -574,8 +824,20 @@ func applyStreamSettings(out, stream map[string]any, globalAllowInsecure bool) e
 			}
 		}
 		out["transport"] = tr
-	case "xhttp", "splithttp":
-		return fmt.Errorf("транспорт XHTTP не поддерживается движком Sing-box — переключитесь на TUN или Xray TUN")
+	case "http", "h2":
+		hs, _ := stream["httpSettings"].(map[string]any)
+		tr := map[string]any{"type": "http"}
+		if hs != nil {
+			if p := strVal(hs["path"]); p != "" {
+				tr["path"] = p
+			}
+			if hosts := strSlice(hs["host"]); len(hosts) > 0 {
+				tr["host"] = hosts
+			}
+		}
+		out["transport"] = tr
+	case "xhttp", "splithttp", "kcp", "quic":
+		return fmt.Errorf("транспорт %s не поддерживается движком Sing-box — переключитесь на TUN или Xray TUN", strings.ToUpper(network))
 	}
 	return nil
 }

@@ -245,7 +245,11 @@ final allNodesProvider = FutureProvider<List<ServerNodeModel>>((ref) async {
 
 final vpnStatusProvider = StreamProvider<VpnStatusDto>((ref) async* {
   final backend = ref.read(backendProvider);
-  yield await backend.getStatus();
+  try {
+    yield await backend.getStatus();
+  } catch (_) {
+    yield const VpnStatusDto(state: VpnConnectionState.disconnected);
+  }
   yield* backend.watchState();
 });
 
@@ -350,8 +354,10 @@ class LogsNotifier extends StateNotifier<List<LogEntryDto>> {
 
   Future<void> _init() async {
     final backend = _ref.read(backendProvider);
-    final recent = await backend.recentLogs();
-    if (mounted) state = recent;
+    try {
+      final recent = await backend.recentLogs();
+      if (mounted) state = recent;
+    } catch (_) {}
     _sub = backend.watchLogs().listen((entry) {
       if (!mounted) return;
       final next = [...state, entry];
@@ -786,7 +792,7 @@ class VpnController {
           'domestic_domain': profile.domesticDnsDomain,
           'domestic_ip': profile.domesticDnsIp,
           'fake_dns': settings.fakeDnsEnabled,
-          'hosts': jsonDecode(profile.dnsHostsJson),
+          'hosts': _safeDecodeHosts(profile.dnsHostsJson),
         },
         'advanced': {
           'fragment': {
@@ -1292,6 +1298,14 @@ class VpnController {
   }
 
   String _cleanErr(Object e) => e.toString().replaceFirst('Exception: ', '');
+
+  Map<String, dynamic> _safeDecodeHosts(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+    return <String, dynamic>{};
+  }
 
   void _invalidateLists() {
     _ref.invalidate(subscriptionsProvider);

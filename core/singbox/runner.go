@@ -53,13 +53,14 @@ func FindBinary() (string, error) {
 	return "", fmt.Errorf("бинарник %s не найден рядом с приложением — переустановите FrierenVPN App или выберите режим TUN / Xray TUN", binName)
 }
 
-// Runner manages an external sing-box subprocess, log streaming, and Clash API traffic polling.
+// Runner manages an external sing-box subprocess, graceful route teardown, log streaming, and Clash API stats.
 type Runner struct {
 	mu       sync.Mutex
 	cmd      *exec.Cmd
 	cfgPath  string
 	cancel   context.CancelFunc
 	done     chan struct{}
+	stopping bool
 	lastErr  string
 	rxTotal  int64
 	txTotal  int64
@@ -67,7 +68,21 @@ type Runner struct {
 	statsFn  func(st types.TrafficStats)
 }
 
+// PID returns the OS process ID of the running sing-box subprocess (0 if stopped).
+func (r *Runner) PID() int {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cmd != nil && r.cmd.Process != nil {
+		return r.cmd.Process.Pid
+	}
+	return 0
+}
+
 // Start launches sing-box with the provided JSON config and waits until the local mixed port is ready.
+// If the process exits unexpectedly after startup, onExit is called with the last error message.
 func Start(
 	ctx context.Context,
 	cfgBytes []byte,
@@ -75,6 +90,7 @@ func Start(
 	clashPort int,
 	logFn func(level, source, msg string),
 	statsFn func(st types.TrafficStats),
+	onExit func(errMsg string),
 ) (*Runner, error) {
 	binPath, err := FindBinary()
 	if err != nil {
@@ -87,8 +103,10 @@ func Start(
 		return nil, fmt.Errorf("не удалось записать конфиг sing-box: %w", err)
 	}
 
+	// Use plain exec.Command (NOT CommandContext) so Stop() can send a graceful signal
+	// allowing sing-box to remove auto_route/strict_route routes and DNS before exit.
 	runCtx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(runCtx, binPath, "run", "-c", cfgPath)
+	cmd := exec.Command(binPath, "run", "-c", cfgPath)
 	hideWindow(cmd)
 
 	stdout, err := cmd.StdoutPipe()
@@ -119,16 +137,35 @@ func Start(
 		statsFn: statsFn,
 	}
 
+	startedCh := make(chan struct{})
 	go r.readPipe(stdout)
 	go r.readPipe(stderr)
 	go func() {
-		_ = cmd.Wait()
+		waitErr := cmd.Wait()
 		close(r.done)
+		// If sing-box exited unexpectedly after startup, notify Engine
+		select {
+		case <-startedCh:
+			r.mu.Lock()
+			wasStopping := r.stopping
+			msg := r.lastErr
+			r.mu.Unlock()
+			if !wasStopping && onExit != nil {
+				if msg == "" && waitErr != nil {
+					msg = waitErr.Error()
+				}
+				if msg == "" {
+					msg = "процесс sing-box неожиданно завершился"
+				}
+				onExit(msg)
+			}
+		default:
+		}
 	}()
 
 	// Wait for mixed-in port to become ready or early exit
 	readyAddr := fmt.Sprintf("127.0.0.1:%d", mixedPort)
-	deadline := time.NewTimer(5 * time.Second)
+	deadline := time.NewTimer(6 * time.Second)
 	defer deadline.Stop()
 	ticker := time.NewTicker(120 * time.Millisecond)
 	defer ticker.Stop()
@@ -148,22 +185,26 @@ func Start(
 			}
 			return nil, fmt.Errorf("sing-box error: %s", msg)
 		case <-deadline.C:
-			// Even if TCP probe didn't catch it yet, if process is still alive assume started
-			goto started
+			r.mu.Lock()
+			msg := r.lastErr
+			r.mu.Unlock()
+			_ = r.Stop()
+			if msg == "" {
+				msg = fmt.Sprintf("таймаут запуска sing-box (порт 127.0.0.1:%d не открылся)", mixedPort)
+			}
+			return nil, fmt.Errorf("sing-box error: %s", msg)
 		case <-ticker.C:
 			conn, dialErr := net.DialTimeout("tcp", readyAddr, 150*time.Millisecond)
 			if dialErr == nil {
 				_ = conn.Close()
-				goto started
+				close(startedCh)
+				if clashPort > 0 && statsFn != nil {
+					go r.trafficLoop(runCtx, clashPort)
+				}
+				return r, nil
 			}
 		}
 	}
-
-started:
-	if clashPort > 0 && statsFn != nil {
-		go r.trafficLoop(runCtx, clashPort)
-	}
-	return r, nil
 }
 
 func (r *Runner) readPipe(pipe io.Reader) {
@@ -240,12 +281,13 @@ func (r *Runner) trafficLoop(ctx context.Context, clashPort int) {
 	}
 }
 
-// Stop terminates the sing-box subprocess and cleans up its temporary config file.
+// Stop gracefully signals sing-box to tear down TUN/routes/DNS, falling back to Kill on timeout.
 func (r *Runner) Stop() error {
 	if r == nil {
 		return nil
 	}
 	r.mu.Lock()
+	r.stopping = true
 	cancel := r.cancel
 	cfgPath := r.cfgPath
 	done := r.done
@@ -258,12 +300,17 @@ func (r *Runner) Stop() error {
 		cancel()
 	}
 	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
-	if done != nil {
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
+		_ = signalGracefulStop(cmd.Process)
+		if done != nil {
+			select {
+			case <-done:
+			case <-time.After(2500 * time.Millisecond):
+				_ = cmd.Process.Kill()
+				select {
+				case <-done:
+				case <-time.After(1 * time.Second):
+				}
+			}
 		}
 	}
 	if cfgPath != "" {

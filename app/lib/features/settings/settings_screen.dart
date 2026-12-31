@@ -164,7 +164,12 @@ class SettingsScreen extends ConsumerWidget {
                       color: tokens.mutedText,
                     ),
                   ),
-                  onTap: () => _editPortsDialog(context, s, patch, sStr),
+                  onTap: () => _editPortsDialog(
+                    context,
+                    s,
+                    (m) => patch(m, requiresReconnect: true),
+                    sStr,
+                  ),
                 ),
               ],
             ),
@@ -314,16 +319,68 @@ class SettingsScreen extends ConsumerWidget {
                 ),
                 ListTile(
                   dense: true,
-                  title: Text(sStr.resetSettings,
-                      style: TextStyle(color: tokens.mimicCrimson)),
+                  leading: Icon(
+                    Icons.restart_alt_rounded,
+                    size: 18,
+                    color: tokens.mimicCrimson,
+                  ),
+                  title: Text(
+                    sStr.isEn
+                        ? 'Reset settings to defaults'
+                        : 'Сбросить настройки по умолчанию',
+                    style: TextStyle(
+                      color: tokens.mimicCrimson,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  subtitle: Text(
+                    sStr.isEn
+                        ? 'Restores tunnel, DNS, ping & ports (keeps subscriptions)'
+                        : 'Сбросит туннель, порты, пинг и флаги (подписки сохранятся)',
+                    style: TextStyle(fontSize: 11, color: tokens.mutedText),
+                  ),
                   onTap: () async {
+                    final confirmed = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        title: Text(
+                          sStr.isEn
+                              ? 'Reset to defaults?'
+                              : 'Сбросить настройки?',
+                        ),
+                        content: Text(
+                          sStr.isEn
+                              ? 'All tunnel, fragmentation, multiplexer, port, IPv6 and ping settings will return to default values. Your subscriptions and servers will NOT be deleted.'
+                              : 'Все параметры туннеля, режима подключения, фрагментации, мультиплексора, портов, IPv6 и пинга вернутся к стандартным. Ваши подписки и серверы останутся на месте.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.of(ctx).pop(false),
+                            child: Text(sStr.cancel),
+                          ),
+                          FilledButton(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: tokens.mimicCrimson,
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: () => Navigator.of(ctx).pop(true),
+                            child: Text(
+                              sStr.isEn ? 'Reset' : 'Сбросить',
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirmed != true) return;
                     await patch({
+                      'tunnel_mode': 'tun',
                       'per_app_mode': 'off',
                       'fragment_enabled': 0,
                       'fragment_packets': 'tlshello',
                       'fragment_length': '10-20',
                       'fragment_interval': '10-20',
                       'mux_enabled': 0,
+                      'mux_concurrency': 8,
                       'fake_dns_enabled': 0,
                       'sniffing_enabled': 1,
                       'allow_insecure': 0,
@@ -333,14 +390,17 @@ class SettingsScreen extends ConsumerWidget {
                       'http_port': 10809,
                       'ping_type': 'proxy_get',
                       'ping_display': 'ms',
+                      'ping_test_url': 'https://cp.cloudflare.com/generate_204',
                       'ping_on_launch': 0,
+                      'auto_select_fastest': 0,
+                      'auto_connect_on_boot': 0,
                       'send_hwid_default': 1,
                       'intercept_happ_links': 1,
                     }, requiresReconnect: true);
                     ref.read(processBannerProvider.notifier).complete(
                           sStr.isEn
-                              ? 'Tunnel settings reset'
-                              : 'Настройки туннеля сброшены',
+                              ? 'All settings reset to defaults'
+                              : 'Настройки сброшены по умолчанию',
                         );
                   },
                 ),
@@ -405,54 +465,59 @@ class SettingsScreen extends ConsumerWidget {
   ) async {
     final socksCtrl = TextEditingController(text: s.socksPort.toString());
     final httpCtrl = TextEditingController(text: s.httpPort.toString());
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(sStr.isEn ? 'Local Ports (Inbounds)' : 'Локальные порты (Inbounds)'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: socksCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'SOCKS5'),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: httpCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'HTTP'),
-            ),
+    try {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(sStr.isEn ? 'Local Ports (Inbounds)' : 'Локальные порты (Inbounds)'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: socksCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'SOCKS5'),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: httpCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'HTTP'),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: Text(sStr.isEn ? 'Cancel' : 'Отмена')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(sStr.isEn ? 'Save' : 'Сохранить')),
           ],
         ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text(sStr.isEn ? 'Cancel' : 'Отмена')),
-          FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text(sStr.isEn ? 'Save' : 'Сохранить')),
-        ],
-      ),
-    );
-    if (ok == true) {
-      final sp = int.tryParse(socksCtrl.text.trim());
-      final hp = int.tryParse(httpCtrl.text.trim());
-      if (sp == null || hp == null || sp < 1 || sp > 65535 || hp < 1 || hp > 65535 || sp == hp) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                sStr.isEn
-                    ? 'Enter distinct valid ports (1–65535)'
-                    : 'Укажите разные корректные порты (1–65535)',
+      );
+      if (ok == true) {
+        final sp = int.tryParse(socksCtrl.text.trim());
+        final hp = int.tryParse(httpCtrl.text.trim());
+        if (sp == null || hp == null || sp < 1 || sp > 65535 || hp < 1 || hp > 65535 || sp == hp) {
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  sStr.isEn
+                      ? 'Enter distinct valid ports (1–65535)'
+                      : 'Укажите разные корректные порты (1–65535)',
+                ),
               ),
-            ),
-          );
+            );
+          }
+          return;
         }
-        return;
+        await patch({'socks_port': sp, 'http_port': hp});
       }
-      await patch({'socks_port': sp, 'http_port': hp});
+    } finally {
+      socksCtrl.dispose();
+      httpCtrl.dispose();
     }
   }
 

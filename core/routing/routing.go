@@ -80,8 +80,11 @@ func FromHappProfile(p types.HappRoutingProfile, geoDir string) (types.RoutingCo
 		DomainStrategy: domainStrategy,
 		Rules:          rules,
 		GeoDir:         geoDir,
+		GeoIPURL:       strings.TrimSpace(p.GeoIPURL),
+		GeoSiteURL:     strings.TrimSpace(p.GeoSiteURL),
 	}
 
+	fakeDNS := strings.EqualFold(strings.TrimSpace(p.FakeDNS), "true") || strings.TrimSpace(p.FakeDNS) == "1"
 	dc := types.DnsConfig{
 		RemoteType:     nonEmpty(p.RemoteDNSType, "DoH"),
 		RemoteDomain:   nonEmpty(p.RemoteDNSDomain, "https://cloudflare-dns.com/dns-query"),
@@ -89,6 +92,7 @@ func FromHappProfile(p types.HappRoutingProfile, geoDir string) (types.RoutingCo
 		DomesticType:   nonEmpty(p.DomesticDNSType, "DoU"),
 		DomesticDomain: strings.TrimSpace(p.DomesticDNSDomain),
 		DomesticIP:     nonEmpty(p.DomesticDNSIP, "77.88.8.8"),
+		FakeDNS:        fakeDNS,
 		Hosts:          p.DnsHosts,
 	}
 

@@ -75,6 +75,17 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
     final settings = await db.getSettings();
     final profiles =
         await db.getRoutingProfiles(subscriptionId: settings.activeSubscriptionId);
+    if (profiles.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _profiles = const [];
+          _selectedProfile = null;
+          _rules = const [];
+          _editUnlocked = false;
+        });
+      }
+      return;
+    }
     final active = profiles.where((p) => p.isActive).firstOrNull ?? profiles.first;
     final rules = await db.getRulesForProfile(active.id);
     if (mounted) {
@@ -489,36 +500,41 @@ class _RoutingScreenState extends ConsumerState<RoutingScreen>
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    alignment: WrapAlignment.spaceBetween,
                     children: [
-                      Expanded(
-                        child: Text(
-                          s.isEn ? 'Active Profile Rules' : 'Правила активного профиля',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w700, fontSize: 14),
-                        ),
+                      Text(
+                        s.isEn ? 'Active Profile Rules' : 'Правила активного профиля',
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700, fontSize: 14),
                       ),
-                      if (!isLockedBySub) ...[
-                        OutlinedButton.icon(
-                          onPressed: _toggleEditUnlock,
-                          icon: Icon(
-                            _editUnlocked
-                                ? Icons.lock_open_rounded
-                                : Icons.lock_outline_rounded,
-                            size: 16,
-                          ),
-                          label: Text(
-                              _editUnlocked ? s.lockEditing : s.unlockEditing),
+                      if (!isLockedBySub)
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: _toggleEditUnlock,
+                              icon: Icon(
+                                _editUnlocked
+                                    ? Icons.lock_open_rounded
+                                    : Icons.lock_outline_rounded,
+                                size: 16,
+                              ),
+                              label: Text(
+                                  _editUnlocked ? s.lockEditing : s.unlockEditing),
+                            ),
+                            if (_editUnlocked)
+                              FilledButton.icon(
+                                onPressed: _addRuleDialog,
+                                icon: const Icon(Icons.add_rounded, size: 17),
+                                label: Text(s.add),
+                              ),
+                          ],
                         ),
-                        if (_editUnlocked) ...[
-                          const SizedBox(width: 8),
-                          FilledButton.icon(
-                            onPressed: _addRuleDialog,
-                            icon: const Icon(Icons.add_rounded, size: 17),
-                            label: Text(s.add),
-                          ),
-                        ],
-                      ],
                     ],
                   ),
                   const SizedBox(height: 8),

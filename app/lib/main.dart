@@ -222,7 +222,12 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
     final appLinks = AppLinks();
     Future<void> handleUri(Uri uri) async {
       final raw = uri.toString();
-      final settings = ref.read(settingsProvider).valueOrNull;
+      var settings = ref.read(settingsProvider).valueOrNull;
+      if (settings == null) {
+        try {
+          settings = await ref.read(databaseProvider).getSettings();
+        } catch (_) {}
+      }
       if (raw.toLowerCase().startsWith('happ://') &&
           settings?.interceptHappLinks == false) {
         return;
@@ -276,10 +281,8 @@ class _FrierenVpnAppState extends ConsumerState<FrierenVpnApp>
     }
     if (key == 'fastest') {
       try {
-        final best = await ref.read(vpnControllerProvider).pickFastestNode();
-        if (best != null) {
-          await ref.read(vpnControllerProvider).connectSelected(nodeId: best.id);
-        }
+        // pickFastestNode already connects to the fastest server
+        await ref.read(vpnControllerProvider).pickFastestNode();
       } catch (_) {}
       return;
     }

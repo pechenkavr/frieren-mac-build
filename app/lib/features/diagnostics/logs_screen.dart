@@ -52,7 +52,7 @@ class _LogsScreenState extends ConsumerState<LogsScreen> {
     return logs.where((l) {
       switch (tabKey) {
         case 'xray':
-          return l.source == 'xray';
+          return l.source == 'xray' || l.source == 'sing-box';
         case 'tun':
           return l.source == 'tun';
         case 'core':

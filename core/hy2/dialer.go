@@ -509,6 +509,23 @@ func (m *clientManager) clean() {
 	}
 }
 
+func (m *clientManager) closeAll() {
+	m.mutex.Lock()
+	defer m.mutex.Unlock()
+	for k, c := range m.m {
+		c.close()
+		delete(m.m, k)
+	}
+}
+
+// CloseAll tears down all cached Hysteria2 QUIC connections and UDP sockets.
+// Must be called when stopping the VPN engine to avoid leaked sockets or stale sessions.
+func CloseAll() {
+	if manager != nil {
+		manager.closeAll()
+	}
+}
+
 var manager *clientManager
 
 // Dial implements internet.dialFunc for our upgraded Hysteria2 transport.
@@ -520,9 +537,14 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 	requireDatagram := hyCtx.RequireDatagramFromContext(ctx)
 	addr := dest.NetAddr()
 	config := streamSettings.ProtocolSettings.(*hytransport.Config)
+	ifName := ""
+	if streamSettings.SocketSettings != nil {
+		ifName = streamSettings.SocketSettings.Interface
+	}
+	key := addr + "|" + config.Auth + "|" + tlsConfig.ServerName + "|" + strconv.FormatBool(tlsConfig.AllowInsecure) + "|" + ifName
 
 	manager.mutex.Lock()
-	c, ok := manager.m[addr]
+	c, ok := manager.m[key]
 	if !ok {
 		dest.Network = net.Network_UDP
 		c = &quicClient{
@@ -534,7 +556,7 @@ func Dial(ctx context.Context, dest net.Destination, streamSettings *internet.Me
 			udpmaskManager: streamSettings.UdpmaskManager,
 			quicParams:     streamSettings.QuicParams,
 		}
-		manager.m[addr] = c
+		manager.m[key] = c
 	}
 	c.setCtx(ctx)
 	manager.mutex.Unlock()

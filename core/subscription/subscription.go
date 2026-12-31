@@ -229,12 +229,14 @@ func extractBodyComments(body string, out map[string]string) {
 			continue
 		}
 		var k, v string
-		if idx := strings.Index(trimmed, ":"); idx != -1 {
-			k = strings.ToLower(strings.TrimSpace(trimmed[:idx]))
-			v = strings.TrimSpace(trimmed[idx+1:])
-		} else if idx := strings.Index(trimmed, " "); idx != -1 {
-			k = strings.ToLower(strings.TrimSpace(trimmed[:idx]))
-			v = strings.TrimSpace(trimmed[idx+1:])
+		colonIdx := strings.IndexByte(trimmed, ':')
+		spaceIdx := strings.IndexByte(trimmed, ' ')
+		if colonIdx != -1 && (spaceIdx == -1 || colonIdx < spaceIdx) {
+			k = strings.ToLower(strings.TrimSpace(trimmed[:colonIdx]))
+			v = strings.TrimSpace(trimmed[colonIdx+1:])
+		} else if spaceIdx != -1 {
+			k = strings.ToLower(strings.TrimSpace(trimmed[:spaceIdx]))
+			v = strings.TrimSpace(trimmed[spaceIdx+1:])
 		}
 		if k != "" && v != "" {
 			out[k] = v

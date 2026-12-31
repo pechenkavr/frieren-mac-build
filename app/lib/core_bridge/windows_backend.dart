@@ -47,6 +47,12 @@ class WindowsVpnBackend implements VpnBackend {
   }
 
   Future<void> _connectWithAutoStart() async {
+    if (_appSupportDir.isEmpty || _geoDir.isEmpty) {
+      final supportDir = await getApplicationSupportDirectory();
+      _appSupportDir = supportDir.path;
+      _geoDir = p.join(supportDir.path, 'geo');
+      await Directory(_geoDir).create(recursive: true);
+    }
     if (await _tryConnectTcp()) {
       return;
     }
@@ -86,11 +92,11 @@ class WindowsVpnBackend implements VpnBackend {
     final appDir = p.dirname(Platform.resolvedExecutable);
     final binName = Platform.isWindows ? 'frieren-service.exe' : 'frieren-service';
     final candidates = <String>[
-      if (_appSupportDir.isNotEmpty)
-        p.join(_appSupportDir, 'core', binName),
       p.join(appDir, 'core', binName),
       p.join(p.dirname(appDir), 'Resources', 'core', binName),
       p.join(appDir, binName),
+      if (_appSupportDir.isNotEmpty)
+        p.join(_appSupportDir, 'core', binName),
       p.join(Directory.current.path, 'core', 'build', binName),
       p.join(Directory.current.parent.path, 'core', 'build', binName),
     ];
@@ -153,6 +159,9 @@ class WindowsVpnBackend implements VpnBackend {
       }
     }
     _pending.clear();
+    if (!_stateCtrl.isClosed) {
+      _stateCtrl.add(const VpnStatusDto(state: VpnConnectionState.disconnected));
+    }
   }
 
   void _handleIncomingJson(Map<String, dynamic> msg) {
@@ -441,8 +450,15 @@ class WindowsVpnBackend implements VpnBackend {
       await _socket?.close();
     } catch (_) {}
     _socket = null;
-    _spawnedCore?.kill();
+    final proc = _spawnedCore;
     _spawnedCore = null;
+    if (proc != null) {
+      try {
+        await proc.exitCode.timeout(const Duration(seconds: 3));
+      } catch (_) {
+        proc.kill();
+      }
+    }
     await _stateCtrl.close();
     await _statsCtrl.close();
     await _logCtrl.close();

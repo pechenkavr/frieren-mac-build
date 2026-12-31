@@ -14,6 +14,7 @@ import (
 
 	"frieren.vpn/core/configbuilder"
 	"frieren.vpn/core/geo"
+	"frieren.vpn/core/hy2"
 	"frieren.vpn/core/singbox"
 	"frieren.vpn/core/sysproxy"
 	"frieren.vpn/core/types"
@@ -81,12 +82,11 @@ type Engine struct {
 	cb          Callbacks
 	status      types.VpnStatus
 	cancel      context.CancelFunc
-	logs        []types.LogEntry
-	logMu       sync.Mutex
-	lastRx      int64
-	lastTx      int64
-	geoDir      string
-	geoUpdating bool
+	logs          []types.LogEntry
+	logMu         sync.Mutex
+	lastStoppedAt time.Time
+	geoDir        string
+	geoUpdating   bool
 }
 
 type xrayLogBridge struct {
@@ -227,8 +227,12 @@ func (e *Engine) Start(req types.StartRequest) error {
 
 	if e.inst != nil || e.sbRunner != nil || (e.status.State != types.StateDisconnected && e.status.State != "") {
 		_ = e.stopLocked()
-		// Allow OS/WinTUN/NLA adapter & socket teardown to settle cleanly before switching servers.
-		time.Sleep(220 * time.Millisecond)
+	}
+	// Enforce a minimum 250ms OS/WinTUN/NLA teardown settle window even across Restart() calls.
+	if !e.lastStoppedAt.IsZero() {
+		if wait := 250*time.Millisecond - time.Since(e.lastStoppedAt); wait > 0 {
+			time.Sleep(wait)
+		}
 	}
 
 	e.emitStateLocked(types.VpnStatus{
@@ -251,7 +255,9 @@ func (e *Engine) Start(req types.StartRequest) error {
 		if err := e.checkStartAbortedLocked(startCtx, nil); err != nil {
 			return err
 		}
-		runner, runErr := singbox.Start(
+		var runner *singbox.Runner
+		var runErr error
+		runner, runErr = singbox.Start(
 			startCtx,
 			sbCfg,
 			mixedPort,
@@ -262,14 +268,23 @@ func (e *Engine) Start(req types.StartRequest) error {
 					e.cb.OnStats(st)
 				}
 			},
+			func(errMsg string) {
+				e.mu.Lock()
+				defer e.mu.Unlock()
+				if e.sbRunner == runner {
+					e.sbRunner = nil
+					sysproxy.SetOwnSingBoxPID(0)
+					e.lastStoppedAt = time.Now()
+					e.emitErrorLocked("SINGBOX_EXITED", errMsg)
+				}
+			},
 		)
 		if runErr != nil {
 			e.emitErrorLocked("SINGBOX_START_ERROR", runErr.Error())
 			return runErr
 		}
 		e.sbRunner = runner
-		e.lastRx = 0
-		e.lastTx = 0
+		sysproxy.SetOwnSingBoxPID(runner.PID())
 		e.emitStateLocked(types.VpnStatus{
 			State:       types.StateConnected,
 			ConnectedAt: time.Now().Unix(),
@@ -384,16 +399,15 @@ func (e *Engine) Start(req types.StartRequest) error {
 		if e.tun != nil {
 			_ = e.tun.Stop()
 		}
-		_ = sysproxy.Disable()
+		_ = sysproxy.DisableIfLocal()
 		_ = inst.Close()
+		hy2.CloseAll()
 		return e.handleAbortedStartErrLocked(err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	e.inst = inst
 	e.cancel = cancel
-	e.lastRx = 0
-	e.lastTx = 0
 
 	socksPort := req.Advanced.SocksPort
 	if socksPort <= 0 {
@@ -503,7 +517,7 @@ func (e *Engine) AppendLog(level, source, message string) {
 
 func (e *Engine) stopLocked() error {
 	if e.status.State == types.StateDisconnected && e.inst == nil && e.sbRunner == nil {
-		_ = sysproxy.Disable()
+		_ = sysproxy.DisableIfLocal()
 		return nil
 	}
 
@@ -519,16 +533,19 @@ func (e *Engine) stopLocked() error {
 	if e.sbRunner != nil {
 		_ = e.sbRunner.Stop()
 		e.sbRunner = nil
+		sysproxy.SetOwnSingBoxPID(0)
 	}
 	if e.tun != nil {
 		_ = e.tun.Stop()
 	}
-	_ = sysproxy.Disable()
+	_ = sysproxy.DisableIfLocal()
 
 	if e.inst != nil {
 		_ = e.inst.Close()
 		e.inst = nil
 	}
+	hy2.CloseAll()
+	e.lastStoppedAt = time.Now()
 
 	e.emitStateLocked(types.VpnStatus{State: types.StateDisconnected})
 	e.AppendLog("info", "core", "Туннель остановлен")
@@ -545,7 +562,8 @@ func (e *Engine) statsLoop(ctx context.Context, inst *core.Instance) {
 	defer ticker.Stop()
 
 	sm, _ := inst.GetFeature(stats.ManagerType()).(stats.Manager)
-	var lastDirectRx, lastDirectTx int64
+	var lastRx, lastTx, lastDirectRx, lastDirectTx int64
+	lastTick := time.Now()
 	idleTicks := 0
 	idleBroadcasted := false
 
@@ -553,10 +571,16 @@ func (e *Engine) statsLoop(ctx context.Context, inst *core.Instance) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
 			if sm == nil {
 				continue
 			}
+			elapsedSec := now.Sub(lastTick).Seconds()
+			if elapsedSec < 0.25 {
+				elapsedSec = currentInterval.Seconds()
+			}
+			lastTick = now
+
 			var rxTotal, txTotal, directRx, directTx int64
 			if c := sm.GetCounter("outbound>>>proxy>>>traffic>>>downlink"); c != nil {
 				rxTotal = c.Value()
@@ -570,17 +594,19 @@ func (e *Engine) statsLoop(ctx context.Context, inst *core.Instance) {
 			if c := sm.GetCounter("outbound>>>direct>>>traffic>>>uplink"); c != nil {
 				directTx = c.Value()
 			}
-			rxBps := rxTotal - e.lastRx
-			txBps := txTotal - e.lastTx
-			if rxBps < 0 {
-				rxBps = 0
+			rxDelta := rxTotal - lastRx
+			txDelta := txTotal - lastTx
+			if rxDelta < 0 {
+				rxDelta = 0
 			}
-			if txBps < 0 {
-				txBps = 0
+			if txDelta < 0 {
+				txDelta = 0
 			}
+			rxBps := int64(float64(rxDelta) / elapsedSec)
+			txBps := int64(float64(txDelta) / elapsedSec)
 			directChanged := directRx != lastDirectRx || directTx != lastDirectTx
-			e.lastRx = rxTotal
-			e.lastTx = txTotal
+			lastRx = rxTotal
+			lastTx = txTotal
 			lastDirectRx = directRx
 			lastDirectTx = directTx
 
@@ -752,5 +778,17 @@ func extractOutboundHost(raw json.RawMessage) string {
 		}
 	}
 	addr, _ := settings["address"].(string)
-	return addr
+	if addr != "" {
+		return addr
+	}
+	if peers, ok := settings["peers"].([]any); ok && len(peers) > 0 {
+		if m, ok := peers[0].(map[string]any); ok {
+			if ep, _ := m["endpoint"].(string); ep != "" {
+				if h, _, err := net.SplitHostPort(ep); err == nil {
+					return h
+				}
+			}
+		}
+	}
+	return ""
 }

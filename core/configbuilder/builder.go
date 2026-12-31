@@ -26,11 +26,22 @@ import (
 // BuildXrayConfig generates a complete, valid Xray-core JSON configuration
 // from StartRequest (outbound + routing + DNS + Fragment + Mux + Stats).
 func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
+	return buildXrayConfigInternal(req, false)
+}
+
+func buildXrayConfigInternal(req types.StartRequest, omitInbounds bool) ([]byte, error) {
 	// If this is a restricted JSON subscription containing a full Xray config, use it directly
-	// after ensuring stats/API are injected if needed.
+	// after stripping deprecated allowInsecure and ensuring stats/API are injected if needed.
 	if len(req.FullXrayJSON) > 0 {
 		var full map[string]any
 		if err := json.Unmarshal(req.FullXrayJSON, &full); err == nil {
+			if obs, ok := full["outbounds"].([]any); ok {
+				for _, item := range obs {
+					if m, ok := item.(map[string]any); ok {
+						stripAllowInsecure(m)
+					}
+				}
+			}
 			injectStatsAndPolicy(full)
 			return json.MarshalIndent(full, "", "  ")
 		}
@@ -119,7 +130,6 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 		}
 		fragSockopt := map[string]any{
 			"tcpNoDelay": true,
-			"mark":       255,
 		}
 		if isTunMode {
 			fragSockopt["domainStrategy"] = directDomainStrategy
@@ -155,10 +165,14 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 
 	// Use routeOnly=true whenever FakeDNS is off so Xray keeps the app's original
 	// destination IP (eliminates redundant DNS lookups and prevents breaking IP-pinned
-	// flows such as Telegram MTProto media DCs). FakeDNS requires routeOnly=false.
+	// flows such as Telegram MTProto media DCs). FakeDNS requires routeOnly=false and sniffing enabled.
+	destOverride := []string{"http", "tls", "quic", "fakedns"}
+	if !req.Advanced.Sniffing && useFakeDNS {
+		destOverride = []string{"fakedns"}
+	}
 	sniffing := map[string]any{
-		"enabled":      req.Advanced.Sniffing,
-		"destOverride": []string{"http", "tls", "quic", "fakedns"},
+		"enabled":      req.Advanced.Sniffing || useFakeDNS,
+		"destOverride": destOverride,
 		"routeOnly":    !useFakeDNS,
 	}
 
@@ -206,14 +220,19 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 		"routing":   buildRouting(req.Routing, dnsCfgInput),
 	}
 
-	if !req.Advanced.DisableLog {
+	if omitInbounds {
+		cfg["log"] = map[string]any{"loglevel": "none"}
+		cfg["inbounds"] = []any{}
+	} else {
+		logLevel := "warning"
+		if req.Advanced.DisableLog {
+			logLevel = "none"
+		}
 		cfg["log"] = map[string]any{
-			"loglevel": "warning",
+			"loglevel": logLevel,
 		}
 		cfg["inbounds"] = inbounds
 		injectStatsAndPolicy(cfg)
-	} else {
-		cfg["inbounds"] = []any{}
 	}
 
 	if useFakeDNS {
@@ -231,8 +250,14 @@ func BuildXrayConfig(req types.StartRequest) ([]byte, error) {
 // LoadXrayConfig builds JSON, parses it into *core.Config, and safely applies AllowInsecure
 // directly on the TLS protobuf (bypassing Xray 26's JSON date check).
 func LoadXrayConfig(req types.StartRequest) (*core.Config, []byte, error) {
-	wantAllowInsecure := req.Advanced.AllowInsecure || outboundHasAllowInsecure(req.OutboundJSON)
-	cfgBytes, err := BuildXrayConfig(req)
+	return loadXrayConfigInternal(req, false)
+}
+
+func loadXrayConfigInternal(req types.StartRequest, omitInbounds bool) (*core.Config, []byte, error) {
+	wantAllowInsecure := req.Advanced.AllowInsecure ||
+		outboundHasAllowInsecure(req.OutboundJSON) ||
+		(len(req.FullXrayJSON) > 0 && bytes.Contains(req.FullXrayJSON, []byte(`"allowInsecure"`)))
+	cfgBytes, err := buildXrayConfigInternal(req, omitInbounds)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -308,7 +333,7 @@ func LoadMultiOutboundPingConfig(
 			},
 			Advanced: types.AdvancedConfig{DisableLog: true},
 		}
-		if _, _, err := LoadXrayConfig(singleReq); err != nil {
+		if _, _, err := loadXrayConfigInternal(singleReq, true); err != nil {
 			continue
 		}
 
@@ -631,6 +656,19 @@ func replaceOutboundHostWithResolvedIP(ob map[string]any, resolved map[string][]
 			settings["address"] = ip
 		}
 	}
+	if peers, ok := settings["peers"].([]any); ok {
+		for _, item := range peers {
+			if m, ok := item.(map[string]any); ok {
+				if ep, _ := m["endpoint"].(string); ep != "" {
+					if h, p, err := net.SplitHostPort(ep); err == nil && h != "" {
+						if ip, changed := resolveAddr(h); changed {
+							m["endpoint"] = net.JoinHostPort(ip, p)
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 func setOutboundSockopt(ob map[string]any, ifName, domainStrategy, dialerProxy string) {
@@ -913,7 +951,7 @@ func buildDNS(d types.DnsConfig, r types.RoutingConfig, ipv6Mode string) map[str
 	hasGeoSite := hasGeoAsset(r.GeoDir, "geosite.dat")
 
 	var directDomains []string
-	for _, rule := range r.Rules {
+	for _, rule := range orderRulesByRouteOrder(r.Rules, r.RouteOrder) {
 		if rule.Action == "direct" {
 			if rule.Type == "geosite" {
 				if !hasGeoSite {
@@ -1035,10 +1073,10 @@ func buildRouting(r types.RoutingConfig, d types.DnsConfig) map[string]any {
 	hasGeoSite := hasGeoAsset(r.GeoDir, "geosite.dat")
 
 	var rules []any
-	// Always pass client DNS queries from local inbounds through dns-out (never internal Xray DNS queries).
+	// Always pass client DNS queries from local inbounds (including native xray tun-in) through dns-out.
 	rules = append(rules, map[string]any{
 		"type":        "field",
-		"inboundTag":  []string{"socks-in", "http-in"},
+		"inboundTag":  []string{"socks-in", "http-in", "tun-in"},
 		"port":        "53",
 		"network":     "tcp,udp",
 		"outboundTag": "dns-out",
@@ -1052,8 +1090,11 @@ func buildRouting(r types.RoutingConfig, d types.DnsConfig) map[string]any {
 		})
 	} else {
 		rules = append(rules, map[string]any{
-			"type":        "field",
-			"ip":          []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8"},
+			"type": "field",
+			"ip": []string{
+				"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8",
+				"169.254.0.0/16", "fc00::/7", "fe80::/10", "::1/128",
+			},
 			"outboundTag": "direct",
 		})
 	}
@@ -1109,7 +1150,7 @@ func buildRouting(r types.RoutingConfig, d types.DnsConfig) map[string]any {
 		})
 	}
 
-	for _, rule := range r.Rules {
+	for _, rule := range orderRulesByRouteOrder(r.Rules, r.RouteOrder) {
 		val := formatXrayRuleValue(rule)
 		if val == "" {
 			continue
@@ -1152,6 +1193,44 @@ func buildRouting(r types.RoutingConfig, d types.DnsConfig) map[string]any {
 		"domainMatcher":  "hybrid",
 		"rules":          rules,
 	}
+}
+
+func orderRulesByRouteOrder(rules []types.RoutingRule, routeOrder string) []types.RoutingRule {
+	if len(rules) <= 1 || strings.TrimSpace(routeOrder) == "" {
+		return rules
+	}
+	parts := strings.Split(strings.ToLower(strings.TrimSpace(routeOrder)), "-")
+	rank := map[string]int{}
+	idx := 0
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "block" || p == "proxy" || p == "direct" {
+			if _, exists := rank[p]; !exists {
+				rank[p] = idx
+				idx++
+			}
+		}
+	}
+	if len(rank) == 0 {
+		return rules
+	}
+	buckets := make([][]types.RoutingRule, idx+1)
+	for _, rule := range rules {
+		act := strings.ToLower(strings.TrimSpace(rule.Action))
+		if act == "" {
+			act = "proxy"
+		}
+		if r, ok := rank[act]; ok {
+			buckets[r] = append(buckets[r], rule)
+		} else {
+			buckets[idx] = append(buckets[idx], rule)
+		}
+	}
+	out := make([]types.RoutingRule, 0, len(rules))
+	for _, b := range buckets {
+		out = append(out, b...)
+	}
+	return out
 }
 
 func formatXrayRuleValue(rule types.RoutingRule) string {

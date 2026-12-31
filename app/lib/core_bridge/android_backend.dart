@@ -93,7 +93,10 @@ class AndroidVpnBackend implements VpnBackend {
     final initial = _decodeStatus(raw);
     if (initial.state == VpnConnectionState.error) {
       if (!completer.isCompleted) completer.complete(initial);
-      return initial;
+      if (identical(_pendingStart, completer)) {
+        _pendingStart = null;
+      }
+      throw Exception(initial.errorMessage ?? 'Ошибка запуска VPN');
     }
 
     final finalStatus = await completer.future.timeout(

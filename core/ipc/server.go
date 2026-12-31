@@ -329,7 +329,10 @@ func (s *Server) dispatch(ctx context.Context, req rpcRequest) rpcResponse {
 		}
 		if p.DirectInterface == "" && s.eng != nil {
 			st := s.eng.Status()
-			if st.State == types.StateConnected && st.TunnelMode == types.TunnelModeTun {
+			isAnyTun := st.TunnelMode == types.TunnelModeTun ||
+				st.TunnelMode == types.TunnelModeXrayTun ||
+				st.TunnelMode == types.TunnelModeSingBox
+			if st.State == types.StateConnected && isAnyTun {
 				if physIf := s.eng.ActiveOutboundInterface(); physIf != "" {
 					p.DirectInterface = physIf
 				}
@@ -339,6 +342,9 @@ func (s *Server) dispatch(ctx context.Context, req rpcRequest) rpcResponse {
 			s.broadcast("event.ping_result", ev)
 		}); okWorker {
 			return ok(res)
+		}
+		if ctx.Err() != nil {
+			return fail(-32002, "ping cancelled")
 		}
 		return ok(ping.BatchWithProgress(ctx, p, func(nodeID int64, ms, done, total int) {
 			s.broadcast("event.ping_result", types.PingResultEvent{

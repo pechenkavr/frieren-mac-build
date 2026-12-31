@@ -1142,24 +1142,30 @@ class _RadialArcPainter extends CustomPainter {
 class FrierenMenuItem<T> {
   final T? value;
   final String label;
+  final String? subtitle;
   final IconData? icon;
   final Color? color;
+  final Color? selectedCheckColor;
   final bool selected;
   final bool isDivider;
 
   const FrierenMenuItem({
     required T this.value,
     required this.label,
+    this.subtitle,
     this.icon,
     this.color,
+    this.selectedCheckColor,
     this.selected = false,
   }) : isDivider = false;
 
   const FrierenMenuItem.divider()
       : value = null,
         label = '',
+        subtitle = null,
         icon = null,
         color = null,
+        selectedCheckColor = null,
         selected = false,
         isDivider = true;
 }
@@ -1169,6 +1175,8 @@ Future<T?> showFrierenMenu<T>({
   required BuildContext context,
   required List<FrierenMenuItem<T>> items,
   double minWidth = 152,
+  double maxWidth = 300,
+  bool alignLeft = false,
 }) {
   final box = context.findRenderObject() as RenderBox?;
   final overlay =
@@ -1183,6 +1191,8 @@ Future<T?> showFrierenMenu<T>({
       anchorRect: anchorRect,
       items: items,
       minWidth: minWidth,
+      maxWidth: maxWidth,
+      alignLeft: alignLeft,
     ),
   );
 }
@@ -1191,11 +1201,15 @@ class _FrierenAnchoredMenuRoute<T> extends PopupRoute<T> {
   final Rect anchorRect;
   final List<FrierenMenuItem<T>> items;
   final double minWidth;
+  final double maxWidth;
+  final bool alignLeft;
 
   _FrierenAnchoredMenuRoute({
     required this.anchorRect,
     required this.items,
     required this.minWidth,
+    required this.maxWidth,
+    required this.alignLeft,
   });
 
   @override
@@ -1208,7 +1222,10 @@ class _FrierenAnchoredMenuRoute<T> extends PopupRoute<T> {
   String? get barrierLabel => null;
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 190);
+  Duration get transitionDuration => const Duration(milliseconds: 210);
+
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 140);
 
   @override
   Widget buildPage(
@@ -1223,33 +1240,33 @@ class _FrierenAnchoredMenuRoute<T> extends PopupRoute<T> {
     );
 
     return CustomSingleChildLayout(
-      delegate: _AnchoredMenuLayoutDelegate(anchorRect),
+      delegate: _AnchoredMenuLayoutDelegate(anchorRect, alignLeft: alignLeft),
       child: FadeTransition(
         opacity: curve,
         child: ScaleTransition(
           scale: Tween<double>(begin: 0.94, end: 1.0).animate(curve),
-          alignment: Alignment.topRight,
+          alignment: alignLeft ? Alignment.topLeft : Alignment.topRight,
           child: IntrinsicWidth(
             child: ConstrainedBox(
-              constraints: BoxConstraints(minWidth: minWidth, maxWidth: 280),
+              constraints: BoxConstraints(minWidth: minWidth, maxWidth: maxWidth),
               child: Container(
                 decoration: BoxDecoration(
                   color: const Color(0xFF101010),
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.26),
+                    color: Colors.white.withValues(alpha: 0.24),
                     width: 1.0,
                   ),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.78),
+                      color: Colors.black.withValues(alpha: 0.80),
                       blurRadius: 24,
                       offset: const Offset(0, 10),
                     ),
                   ],
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(13),
                   child: Material(
                     type: MaterialType.transparency,
                     child: Padding(
@@ -1267,61 +1284,96 @@ class _FrierenAnchoredMenuRoute<T> extends PopupRoute<T> {
                                     height: 1, color: Color(0xFF2B2B2B)),
                               )
                             else
-                              InkWell(
-                                borderRadius: BorderRadius.circular(10),
-                                hoverColor:
-                                    Colors.white.withValues(alpha: 0.09),
-                                splashColor:
-                                    Colors.white.withValues(alpha: 0.14),
-                                highlightColor:
-                                    Colors.white.withValues(alpha: 0.06),
-                                focusColor: Colors.transparent,
-                                onTap: () =>
-                                    Navigator.of(context).pop(item.value),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 8),
-                                  decoration: BoxDecoration(
-                                    color: item.selected
-                                        ? Colors.white.withValues(alpha: 0.11)
-                                        : Colors.transparent,
-                                    borderRadius: BorderRadius.circular(10),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (item.icon != null) ...[
-                                        Icon(
-                                          item.icon,
-                                          size: 15,
-                                          color: item.color ??
-                                              const Color(0xFF9A9A9A),
-                                        ),
-                                        const SizedBox(width: 9),
-                                      ],
-                                      Flexible(
-                                        child: Text(
-                                          item.label,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: item.selected
-                                                ? FontWeight.w700
-                                                : FontWeight.w500,
-                                            color: item.color ?? Colors.white,
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 1.5),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(10),
+                                  hoverColor:
+                                      Colors.white.withValues(alpha: 0.09),
+                                  splashColor:
+                                      Colors.white.withValues(alpha: 0.14),
+                                  highlightColor:
+                                      Colors.white.withValues(alpha: 0.06),
+                                  focusColor: Colors.transparent,
+                                  onTap: () =>
+                                      Navigator.of(context).pop(item.value),
+                                  child: Container(
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: item.subtitle != null ? 9 : 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: item.selected
+                                          ? Colors.white.withValues(alpha: 0.10)
+                                          : Colors.transparent,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: item.selected
+                                          ? Border.all(
+                                              color: Colors.white
+                                                  .withValues(alpha: 0.16),
+                                            )
+                                          : null,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (item.icon != null) ...[
+                                          Icon(
+                                            item.icon,
+                                            size: 16,
+                                            color: item.selected
+                                                ? Colors.white
+                                                : (item.color ??
+                                                    const Color(0xFF9A9A9A)),
+                                          ),
+                                          const SizedBox(width: 10),
+                                        ],
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                item.label,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: item.selected
+                                                      ? FontWeight.w700
+                                                      : FontWeight.w500,
+                                                  color: item.color ??
+                                                      Colors.white,
+                                                ),
+                                              ),
+                                              if (item.subtitle != null) ...[
+                                                const SizedBox(height: 1.5),
+                                                Text(
+                                                  item.subtitle!,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    fontSize: 11,
+                                                    color: Color(0xFF949494),
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
                                           ),
                                         ),
-                                      ),
-                                      if (item.selected) ...[
-                                        const SizedBox(width: 12),
-                                        const Icon(
-                                          Icons.check_rounded,
-                                          size: 15,
-                                          color: Colors.white,
-                                        ),
+                                        if (item.selected) ...[
+                                          const SizedBox(width: 10),
+                                          Icon(
+                                            Icons.check_rounded,
+                                            size: 16,
+                                            color: item.selectedCheckColor ??
+                                                Colors.white,
+                                          ),
+                                        ],
                                       ],
-                                    ],
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1341,7 +1393,8 @@ class _FrierenAnchoredMenuRoute<T> extends PopupRoute<T> {
 
 class _AnchoredMenuLayoutDelegate extends SingleChildLayoutDelegate {
   final Rect anchor;
-  _AnchoredMenuLayoutDelegate(this.anchor);
+  final bool alignLeft;
+  _AnchoredMenuLayoutDelegate(this.anchor, {this.alignLeft = false});
 
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
@@ -1351,7 +1404,7 @@ class _AnchoredMenuLayoutDelegate extends SingleChildLayoutDelegate {
   @override
   Offset getPositionForChild(Size size, Size childSize) {
     const margin = 12.0;
-    double dx = anchor.right - childSize.width;
+    double dx = alignLeft ? anchor.left : anchor.right - childSize.width;
     if (dx < margin) dx = anchor.left;
     dx = dx.clamp(
       margin,
@@ -1370,5 +1423,5 @@ class _AnchoredMenuLayoutDelegate extends SingleChildLayoutDelegate {
 
   @override
   bool shouldRelayout(covariant _AnchoredMenuLayoutDelegate old) =>
-      old.anchor != anchor;
+      old.anchor != anchor || old.alignLeft != alignLeft;
 }

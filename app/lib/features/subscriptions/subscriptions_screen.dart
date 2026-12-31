@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -435,6 +436,16 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                           'active_node_id': node.id,
                           'active_subscription_id': node.subscriptionId,
                         });
+                        final st = ref.read(vpnStatusProvider).valueOrNull?.state;
+                        if (st == VpnConnectionState.connected ||
+                            st == VpnConnectionState.connecting) {
+                          unawaited(
+                            ref
+                                .read(vpnControllerProvider)
+                                .connectSelected(nodeId: node.id)
+                                .catchError((_) {}),
+                          );
+                        }
                         widget.onNodeSelected();
                       },
                     ),

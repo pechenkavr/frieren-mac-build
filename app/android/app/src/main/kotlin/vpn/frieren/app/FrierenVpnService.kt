@@ -94,7 +94,9 @@ class FrierenVpnService : VpnService(), CoreCallback {
             }
             Thread {
                 runCatching { Mobile.stopVPN() }
-                runCatching { stateSink?.success("""{"state":"disconnected"}""") }
+                Handler(Looper.getMainLooper()).post {
+                    runCatching { stateSink?.success("""{"state":"disconnected"}""") }
+                }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     runCatching {
                         TileService.requestListeningState(
@@ -162,14 +164,14 @@ class FrierenVpnService : VpnService(), CoreCallback {
                 }.getOrDefault("")
             }
         })
-        ensureChannel()
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        isEn = prefs.getString(KEY_LAST_LOCALE, "ru") == "en"
+        ensureChannel()
         val savedGeo = prefs.getString(KEY_GEO_DIR, null)
         val effectiveGeo = if (!savedGeo.isNullOrBlank()) savedGeo else File(filesDir, "geo").absolutePath
         runCatching { Mobile.setGeoDir(effectiveGeo) }
         currentServerName = prefs.getString(KEY_LAST_SERVER, "FrierenVPN App") ?: "FrierenVPN App"
         currentNodeId = prefs.getLong(KEY_CURRENT_NODE_ID, -1L)
-        isEn = prefs.getString(KEY_LAST_LOCALE, "ru") == "en"
         val nodesRaw = prefs.getString(KEY_SWITCH_NODES_JSON, null)
         hasMultipleServers = runCatching {
             nodesRaw != null && JSONArray(nodesRaw).length() > 1
@@ -286,12 +288,9 @@ class FrierenVpnService : VpnService(), CoreCallback {
             .setMtu(1280)
             .addAddress("172.19.0.1", 30)
             .addRoute("0.0.0.0", 0)
+            .addAddress("fdfe:dcba:9876::1", 126)
+            .addRoute("::", 0)
             .addDnsServer("1.1.1.1")
-
-        if (ipv6Mode == "enable") {
-            builder.addAddress("fdfe:dcba:9876::1", 126)
-            builder.addRoute("::", 0)
-        }
 
         if (mode == "allow" && appIds != null && appIds.length() > 0) {
             for (i in 0 until appIds.length()) {
@@ -329,10 +328,12 @@ class FrierenVpnService : VpnService(), CoreCallback {
         tunObj.put("fd", fd)
         tunObj.put("mtu", 1280)
         req.put("tun", tunObj)
+        // Android always runs over the VpnService TUN FD (never desktop xray_tun / sing_box / system_proxy)
+        req.put("tunnel_mode", "tun")
 
         isTunnelActive = true
         val resRaw = runCatching { Mobile.startVPN(req.toString()) }.getOrElse {
-            """{"error":"${it.message ?: "startVPN failed"}"}"""
+            JSONObject().put("error", it.message ?: "startVPN failed").toString()
         }
         val errText = runCatching { JSONObject(resRaw).optString("error", "") }.getOrDefault("")
         if (errText.isNotEmpty() || gen != opGeneration) {

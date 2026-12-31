@@ -31,6 +31,17 @@ func resolveOutboundIPs(cfg types.StartRequest) []string {
 	if host == "" {
 		host, _ = settings["address"].(string)
 	}
+	if host == "" {
+		if peers, ok := settings["peers"].([]any); ok && len(peers) > 0 {
+			if m, ok := peers[0].(map[string]any); ok {
+				if ep, _ := m["endpoint"].(string); ep != "" {
+					if h, _, err := net.SplitHostPort(ep); err == nil {
+						host = h
+					}
+				}
+			}
+		}
+	}
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return nil

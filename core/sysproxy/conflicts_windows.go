@@ -6,13 +6,23 @@ import (
 	"encoding/csv"
 	"net"
 	"os/exec"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"frieren.vpn/core/types"
 	"golang.org/x/sys/windows/registry"
 )
+
+var ownSingBoxPID atomic.Int64
+
+// SetOwnSingBoxPID registers FrierenVPN's own bundled sing-box.exe PID so conflict
+// detection never flags or kills our own engine process.
+func SetOwnSingBoxPID(pid int) {
+	ownSingBoxPID.Store(int64(pid))
+}
 
 var knownVpnIfHints = []string{
 	"happ",
@@ -80,12 +90,18 @@ func DetectConflicts(frierenActive bool) types.ConflictReport {
 		r := csv.NewReader(strings.NewReader(string(out)))
 		rows, _ := r.ReadAll()
 		seenProc := map[string]struct{}{}
+		ownPID := ownSingBoxPID.Load()
 		for _, row := range rows {
 			if len(row) == 0 {
 				continue
 			}
 			img := strings.TrimSpace(row[0])
 			lower := strings.ToLower(img)
+			if lower == "sing-box.exe" && ownPID > 0 && len(row) > 1 {
+				if pid, err := strconv.ParseInt(strings.TrimSpace(row[1]), 10, 64); err == nil && pid == ownPID {
+					continue
+				}
+			}
 			if _, match := knownVpnProcs[lower]; match {
 				if _, dup := seenProc[lower]; !dup {
 					seenProc[lower] = struct{}{}

@@ -160,6 +160,73 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
     final sStr = AppStrings.of(context);
 
     if (compact) {
+      final narrow = MediaQuery.of(context).size.width < 430;
+      final siteBtn = MotionPressScale(
+        pressedScale: 0.94,
+        onTap: () => _openWebsite(ref, sStr),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: tokens.manaViolet,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.public_rounded,
+                size: 14,
+                color: Theme.of(context).colorScheme.onPrimary,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                sStr.isEn ? 'Site' : 'Сайт',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Theme.of(context).colorScheme.onPrimary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      final botBtn = MotionPressScale(
+        pressedScale: 0.94,
+        onTap: () => launchUrl(
+          Uri.parse(telegramBotUrl),
+          mode: LaunchMode.externalApplication,
+        ),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+          decoration: BoxDecoration(
+            color: tokens.manaViolet,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                Icons.telegram,
+                size: 15,
+                color: Theme.of(context).colorScheme.onPrimary,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                sStr.isEn ? 'Get VPN' : 'Оформить',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Theme.of(context).colorScheme.onPrimary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
@@ -167,114 +234,69 @@ class NoSubscriptionPromoCard extends ConsumerWidget {
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: tokens.staffGold.withValues(alpha: 0.45)),
         ),
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Image.asset(
-                'assets/icons/app_icon.jpg',
-                width: 34,
-                height: 34,
-                cacheWidth: 72,
-                fit: BoxFit.cover,
-              ),
+            Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.asset(
+                    'assets/icons/app_icon.jpg',
+                    width: 34,
+                    height: 34,
+                    cacheWidth: 72,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        sStr.isEn ? 'No subscription yet?' : 'Нет активной подписки?',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          height: 1.2,
+                        ),
+                      ),
+                      Text(
+                        sStr.isEn ? 'Get yours via bot or site' : 'Оформите доступ у нас!',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: tokens.mutedText,
+                          height: 1.25,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (!narrow) ...[
+                  const SizedBox(width: 6),
+                  siteBtn,
+                  const SizedBox(width: 6),
+                  botBtn,
+                ],
+              ],
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
+            if (narrow) ...[
+              const SizedBox(height: 10),
+              Row(
                 children: [
-                  Text(
-                    sStr.isEn ? 'No subscription yet?' : 'Нет активной подписки?',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      height: 1.2,
-                    ),
-                  ),
-                  Text(
-                    sStr.isEn ? 'Get yours via bot or site' : 'Оформите доступ у нас!',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: tokens.mutedText,
-                      height: 1.25,
-                    ),
-                  ),
+                  Expanded(child: botBtn),
+                  const SizedBox(width: 8),
+                  Expanded(child: siteBtn),
                 ],
               ),
-            ),
-            const SizedBox(width: 6),
-            MotionPressScale(
-              pressedScale: 0.94,
-              onTap: () => _openWebsite(ref, sStr),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                decoration: BoxDecoration(
-                  color: tokens.manaViolet,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.public_rounded,
-                      size: 14,
-                      color: Theme.of(context).colorScheme.onPrimary,
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      sStr.isEn ? 'Site' : 'Сайт',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Theme.of(context).colorScheme.onPrimary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(width: 6),
-            MotionPressScale(
-              pressedScale: 0.94,
-              onTap: () => launchUrl(
-                Uri.parse(telegramBotUrl),
-                mode: LaunchMode.externalApplication,
-              ),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-                decoration: BoxDecoration(
-                  color: tokens.manaViolet,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.telegram,
-                      size: 15,
-                      color: Theme.of(context).colorScheme.onPrimary,
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      sStr.isEn ? 'Get VPN' : 'Оформить',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Theme.of(context).colorScheme.onPrimary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            ],
           ],
         ),
       );

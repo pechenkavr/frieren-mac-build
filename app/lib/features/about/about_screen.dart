@@ -436,16 +436,23 @@ class _UpdateStatusCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final isChecking = state.status == AppUpdateStatus.checking;
     final hasUpdate = state.status == AppUpdateStatus.available;
+    final isError = state.status == AppUpdateStatus.error;
     final deviceIcon = Platform.isAndroid || Platform.isIOS
         ? Icons.smartphone_rounded
         : Icons.laptop_mac_rounded;
 
-    final badgeColor = hasUpdate ? tokens.staffGold : tokens.livePulse;
+    final badgeColor = hasUpdate
+        ? tokens.staffGold
+        : isError
+            ? tokens.mimicCrimson
+            : tokens.livePulse;
     final titleText = isChecking
         ? sStr.checkingUpdates
         : hasUpdate
             ? sStr.updateAvailableTitle(state.latestRelease?.version ?? '')
-            : sStr.upToDateTitle;
+            : isError
+                ? (sStr.isEn ? 'Update check failed' : 'Не удалось проверить обновления')
+                : sStr.upToDateTitle;
 
     final checkedTime = state.lastCheckedAt != null
         ? '${state.lastCheckedAt!.hour.toString().padLeft(2, '0')}:${state.lastCheckedAt!.minute.toString().padLeft(2, '0')}'
