@@ -231,3 +231,28 @@ flutter build apk --release
     - Буферы OS UDP-сокета `SetReadBuffer` / `SetWriteBuffer` подняты до **4 МБ** (устраняет 64 КБ дропы Winsock и скачки пинга в войсе), очередь UDP-пакетов `udpMessageChanSize = 4096`.
   - **gVisor UDP-форвардер с 1 МБ буферами (`core/tun/t2s_safe.go`) и MTU `1500` на десктопе (`core/tun/tun.go`):** заменён дефолтный 32 КБ UDP-форвардер `tun2socks` на `installLargeBufferUDPForwarder` (1 МБ на ПК / 512 КБ на мобилках), а десктопный TUN MTU возвращён на `1500` для приёма полных входящих пакетов.
   - **Тесты:** добавлены `TestMultiDefraggerHandlesInterleavedVideoPackets` (`core/hy2/hy2_test.go`) и `TestLoadXrayConfigUpgradesHysteriaAndStartsCore` (`core/configbuilder/builder_test.go`). Версия `1.0.47+256` обновлена в `app/pubspec.yaml` и `app_update_service.dart`.
+
+---
+
+## Обновление от 2026-12-31 (`v1.0.48` – `v1.0.50`): Sing-box, Xray TUN, панель `TUN ▾ | Proxy`, пер-серверный пинг, Android ARM64, аудит ядра/UI и SignPath CI
+
+- **Три TUN-движка + Proxy на Desktop (`tun` / `xray_tun` / `sing_box` / `system_proxy`):**
+  - Добавлен полноценный движок **`Sing-box`** (`v1.14.12`): `core/singbox/builder.go`, `core/singbox/runner.go`, `proc_windows.go`, `proc_other.go`. Конвертирует `VLESS` (Reality/TLS/WS/gRPC/HTTPUpgrade/HTTP), `Hysteria2` (включая `salamander`, `udpHop`, `brutalUp/Down`), `VMess`, `Trojan`, `Shadowsocks`, `WireGuard` (формат `endpoints` для sing-box 1.14+), `SOCKS`/`HTTP`, правила маршрутизации (`RouteOrder` + `GlobalProxy`), DNS (`DoH`/`DoT`/`DoU`), `Per-App` (`process_name`), блокировку IPv6-утечек (`ip_version: 6 -> reject`), отдельную подсеть `172.30.0.1/30`, локальный `mixed` inbound для Exit IP и Clash API `/traffic` для живой телеметрии.
+  - Graceful shutdown `sing-box` через `CTRL_BREAK_EVENT` (`CREATE_NEW_PROCESS_GROUP`) на Windows и `SIGINT` на Unix (корректный откат маршрутов и DNS); отслеживание неожиданного падения процесса (`SINGBOX_EXITED`); собственный PID `sing-box.exe` исключён из `DetectConflicts`.
+  - Бинарник `sing-box` автоматически скачивается и упаковывается в CI (`.github/workflows/build-windows.yml`, `installer/windows/frieren_vpn.iss`, `.github/workflows/build-macos.yml`, `.gitea/workflows/release-build.yml`).
+  - В `Xray TUN` (`core/configbuilder/builder.go`) исправлена маршрутизация DNS: правило порта 53 → `dns-out` теперь включает `tun-in` наряду с `socks-in` и `http-in`.
+- **Компактная 2-слотовая панель `[TUN ▾] | [Proxy]` (`app/lib/features/home/home_screen.dart` + `motion_primitives.dart`):**
+  - Скользящий физический ползунок (`AnimatedPositioned` + `FrierenMotion.easeInOutMorph`) между левым слотом TUN и правым `Proxy`, плавный `AnimatedSwitcher` при смене движка и вращение стрелки `▾` на 180°.
+  - Вместо Material `PopupMenuButton` используется родной **`showFrierenMenu`** (расширен поддержкой `subtitle`, `alignLeft`, `selectedCheckColor`; `BorderRadius.circular(14)`, `ClipRRect`, скруглённые пункты `10px`). Клик по всей левой кнопке в TUN-режиме открывает выбор движка, а в `Proxy` возвращает запомненный TUN-движок.
+- **Выходной IP, пер-серверный пинг и репинг (`home_screen.dart`, `subscriptions_screen.dart`):**
+  - В шапке активного сервера отображается выходной IP (`exitIpProvider` через локальный прокси).
+  - Пинг каждого отдельного сервера (`pingSingleNode`) работает на Главной и в Подписках; внутри пилюли пинга (`_PingPill` / `_PingBadge`) добавлена иконка обновления `↻`, тонкая рамка и кликабельный курсор.
+  - В `SubscriptionsScreen` каждая подписка имеет независимый `ExpansionTile` и при выборе сервера во время активного VPN сразу переключает подключение на выбранный сервер.
+- **Сжатие Android APK (ARM64) и равнозначные CTA (`build.gradle.kts`, `release-build.yml`, `promo_service.dart`):**
+  - Сборка Android переведена на `arm64-v8a` (`gomobile -target=android/arm64 -ldflags="-s -w"`, `flutter build apk --release --target-platform android-arm64`), что сокращает размер APK с ~189 МБ до ~55–65 МБ.
+  - В `NoSubscriptionPromoCard` кнопки `@FrierenVPN_bot` и `site.frieren.lol` (включая компактный вариант с адаптивным переносом на `< 430px`) обе оформлены равнозначным контрастным `FilledButton`.
+- **Полный сброс настроек и комплексный аудит ядра/UI (`v1.0.50+259`):**
+  - В `settings_screen.dart` добавлена заметная кнопка **«Сбросить настройки по умолчанию»** с диалогом подтверждения (сбрасывает все флаги, `tunnel_mode: 'tun'`, `mux_concurrency`, порты, IPv6, пинг, Per-App без удаления подписок и HWID).
+  - Исправлены: `Fragment` (`mark: 255` убран — не ломает Android/non-root Linux), утечка QUIC-сокетов `core/hy2` (`hy2.CloseAll()` + расширенный ключ кеша), 2–4× завышение скорости и data race в `Engine.statsLoop`, гонка `Restart()` с WinTUN (`lastStoppedAt` 250мс), `DisableLog: true` без удаления инбаундов, `FakeDNS` без `Sniffing`, `nil`-паника в `parseVLESS`/`parseVMess`, баг `#support-url https://...` в `subscription.go`, `ping.batch` `DirectInterface` для всех 3 TUN-режимов, утечка IPv6 и фальшивый зелёный баннер при отказе VPN на Android (`FrierenVpnService.kt`, `android_backend.dart`), холодный старт `WindowsVpnBackend` (`-geodir`), двойной коннект из трея, отображение логов `sing-box` и ошибок обновления в `AboutScreen`, иконка удаления Windows (`UninstallDisplayIcon={app}\frieren_vpn.exe`).
+- **Подготовка подписи Windows (`SignPath.io Foundation`):**
+  - Добавлены `LICENSE` (MIT), разделы `Code Signing Policy` и `Privacy Policy` в `README.md`, и опциональный шаг `signpath/github-action-submit-signing-request@v3` в `.github/workflows/build-windows.yml` (активируется при задании `SIGNPATH_API_TOKEN` и `SIGNPATH_ORG_ID`).

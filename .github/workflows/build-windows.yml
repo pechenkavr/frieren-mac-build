@@ -124,10 +124,59 @@ jobs:
           & $iscc "/DMyAppVersion=$relVer" "/Odist\windows" "installer\windows\frieren_vpn.iss"
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
-      - name: Upload Windows Installer Artifact
+      - name: Upload Unsigned Windows Installer Artifact
+        id: upload-unsigned
         uses: actions/upload-artifact@v4
         with:
           name: FrierenVPN-App-Windows
+          path: dist/windows/FrierenVPN-App-Setup-*-x64.exe
+
+      - name: Check SignPath.io Configuration
+        id: signpath-check
+        shell: bash
+        env:
+          SP_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SP_ORG: ${{ secrets.SIGNPATH_ORG_ID }}
+        run: |
+          if [ -n "$SP_TOKEN" ] && [ -n "$SP_ORG" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "SignPath secrets not configured yet — shipping unsigned installer."
+          fi
+
+      - name: Sign Windows Installer with SignPath.io
+        if: steps.signpath-check.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORG_ID }}
+          project-slug: ${{ secrets.SIGNPATH_PROJECT_SLUG || 'frieren-vpn-app' }}
+          signing-policy-slug: ${{ secrets.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist/windows-signed
+
+      - name: Promote Signed Installer (when SignPath completed)
+        if: steps.signpath-check.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem -Path dist\windows-signed -Filter "FrierenVPN-App-Setup-*-x64.exe" -Recurse | Select-Object -First 1
+          if (-not $signed) {
+            throw "Signed installer not found in dist\windows-signed"
+          }
+          $sig = Get-AuthenticodeSignature -FilePath $signed.FullName
+          Write-Host "Authenticode status: $($sig.Status) | Subject: $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne "Valid") {
+            throw "Authenticode signature is not valid: $($sig.Status)"
+          }
+          Copy-Item -Path $signed.FullName -Destination (Join-Path "dist\windows" $signed.Name) -Force
+
+      - name: Upload Signed Windows Installer Artifact
+        if: steps.signpath-check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: FrierenVPN-App-Windows-Signed
           path: dist/windows/FrierenVPN-App-Setup-*-x64.exe
 
       - name: Merge versions.json & Deploy to updates.frieren.lol (when UPDATES_SSH_KEY is set)
