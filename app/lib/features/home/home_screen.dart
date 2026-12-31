@@ -1582,6 +1582,7 @@ class _TunnelModeQuickBarState extends State<_TunnelModeQuickBar> {
 
   Future<void> _openEngineMenu(String activeTun, FrierenThemeTokens tokens) async {
     final anchorCtx = _tunSlotKey.currentContext ?? context;
+    final onSelect = widget.onSelectMode;
     setState(() => _menuOpen = true);
     try {
       final picked = await showFrierenMenu<String>(
@@ -1622,8 +1623,8 @@ class _TunnelModeQuickBarState extends State<_TunnelModeQuickBar> {
           ),
         ],
       );
-      if (picked != null && mounted) {
-        widget.onSelectMode(picked);
+      if (picked != null) {
+        onSelect(picked);
       }
     } finally {
       if (mounted) setState(() => _menuOpen = false);

@@ -733,8 +733,12 @@ class _SpotlightPerspectiveCardState extends State<SpotlightPerspectiveCard> {
             ),
             boxShadow: widget.boxShadow,
           ),
+          // Always pass a non-null BoxDecoration so Container never inserts/removes
+          // its foreground DecoratedBox wrapper on hover enter/exit (which would
+          // unmount and destroy all child StatefulWidgets such as popup menus and
+          // sliding pill animations inside the card!).
           foregroundDecoration: spot == null
-              ? null
+              ? const BoxDecoration()
               : BoxDecoration(
                   borderRadius: widget.borderRadius,
                   gradient: RadialGradient(
