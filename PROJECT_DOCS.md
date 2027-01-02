@@ -1,21 +1,21 @@
 # FrierenVPN App — Полная документация проекта (Architecture & Handoff Guide)
 
-Этот документ описывает устройство монорепозитория **FrierenVPN App** (`frieren_app/`), контракты между Flutter UI и Go-ядром Xray, схему БД, реализованные функции, портал загрузок (`site/`) и пайплайн сборки под все 4 платформы. Документ можно передавать в новую сессию как исчерпывающий контекст по проекту.
+Этот документ описывает устройство монорепозитория **FrierenVPN App** (`frieren_app/`), контракты между Flutter UI и Go-ядром (Xray + Sing-box), схему БД, реализованные функции и пайплайн сборки под все 4 платформы. Документ можно передавать в новую сессию как исчерпывающий контекст по проекту.
 
 ---
 
 ## 1. Обзор и технологический стек
 
-**FrierenVPN App** (версия `1.0.0-beta`) — открытый кроссплатформенный VPN/Xray-клиент от сервиса FrierenVPN (**Windows**, **Android**, **Linux**, **macOS**) с поддержкой импорта подписок и ссылок любых VPN-провайдеров и формата **Happ** (`vless`, `vmess`, `trojan`, `ss`, `hy2`, `socks`, raw Xray JSON, `frierenvpn://`, `happ://`).
+**FrierenVPN App** (текущая версия **`1.0.55+264`**) — открытый кроссплатформенный VPN/Xray-клиент от сервиса FrierenVPN (**Windows**, **Android**, **Linux**, **macOS**) с поддержкой импорта подписок и ссылок любых VPN-провайдеров и формата **Happ** (`vless`, `vmess`, `trojan`, `ss`, `hy2`, `wireguard`/`wg` + `.conf`, `socks`, `http`, raw Xray JSON, Clash YAML, sing-box JSON, `frierenvpn://`, `happ://`, `sub://`, `ssconf://`, `clash://`, `sing-box://`, `singbox://`, `incy://`, `v2raytun://`, `v2rayng://`, `streisand://`, `karing://`).
 
 | Слой | Технологии | Расположение |
 | :--- | :--- | :--- |
 | **UI & состояние** | Flutter (Dart `>=3.4.0`), `flutter_riverpod ^2.6.1`, `sqflite` / `sqflite_common_ffi` | `app/lib/` |
-| **Сетевое ядро** | Go `1.26.3`, `github.com/xtls/xray-core v1.260327.0`, `tun2socks/v2 v2.7.0` | `core/` |
-| **Desktop-рантайм** | Фоновая/консольная служба `frieren-service` (`wintun.dll` на Win, `frieren0` на Linux, `utun` на macOS) + sysproxy | `core/cmd/service/`, `core/tun/`, `core/sysproxy/` |
-| **Android-рантайм** | Kotlin `FrierenVpnService` (`VpnService`) + `MainActivity` + `FrierenTileService` + `gomobile` (`libfrierencore.aar`, 16KB) | `app/android/app/src/main/kotlin/vpn/frieren/app/`, `core/cmd/mobile/` |
+| **Сетевое ядро** | Go `1.26.3`, `github.com/xtls/xray-core v1.260327.0`, `tun2socks/v2 v2.7.0`, кастомный `core/hy2` (`apernet/quic-go`), внешний движок **`sing-box v1.14.12`** (`core/singbox/`) | `core/` |
+| **Desktop-рантайм** | Фоновая/консольная служба `frieren-service` (WinTUN: `FrierenTUN` / `FrierenXrayTUN` / `FrierenSingBox` на Win, `frieren0` на Linux, `utun` на macOS) + `sysproxy` | `core/cmd/service/`, `core/tun/`, `core/singbox/`, `core/sysproxy/` |
+| **Android-рантайм** | Kotlin `FrierenVpnService` (`VpnService`, `arm64-v8a`) + `MainActivity` + `FrierenTileService` + `gomobile` (`libfrierencore.aar`, 16KB) | `app/android/app/src/main/kotlin/vpn/frieren/app/`, `core/cmd/mobile/` |
 | **Десктоп-оболочка** | `window_manager`, `tray_manager`, `app_links` | `app/lib/main.dart` |
-| **Портал и деплой** | Статика + Canvas Motion (`download.frieren.lol`), Docker `nginx:1.27-alpine` + `caddy:2-alpine` (`updates.frieren.lol`) | `site/` |
+| **Порталы (внешние репо)** | Портал загрузок `download.frieren.lol` (`../frieren_app_site`) и основной сайт `site.frieren.lol` (`../frieren_main_site`) | вне `frieren_app/` |
 
 ---
 
@@ -25,31 +25,42 @@
 frieren_app/
 ├── .gitea/workflows/
 │   ├── ci-core-and-tests.yml         # CI: go vet + go test -race и flutter analyze + flutter test
-│   └── release-build.yml             # Однокнопочный релиз-workflow (Windows .exe, Android .apk, Linux .deb, macOS .dmg + rsync)
+│   └── release-build.yml             # Релиз-сборка Android .apk (arm64-v8a) и Linux x64 .deb + публикация по scp/ssh
+├── .github/workflows/
+│   ├── build-windows.yml             # Сборка Windows .exe (InnoSetup + sing-box.exe + опциональный SignPath.io)
+│   └── build-macos.yml               # Сборка macOS .dmg (включая sing-box)
+├── LICENSE                           # MIT (требование SignPath Foundation)
+├── README.md                         # Описание проекта, Code Signing Policy & Privacy Policy
+├── DESIGN.md                         # Дизайн-система и спецификация UI клиента
+├── DEPLOY_GUIDE.md                   # Инструкция по релизу и деплою обновлений
+├── PROJECT_DOCS.md                   # Этот документ (Architecture & Handoff Guide)
+├── MOTION_REDESIGN_CHANGELOG.md      # История редизайна анимаций
 ├── assets/geo/                       # Папка под локальные geoip.dat / geosite.dat (качаются в runtime в AppSupport/geo)
 ├── scripts/
 │   ├── build_core.ps1                # Сборка Windows frieren-service.exe и Android libfrierencore.aar (-Windows / -Android / -All / -IncludeEmulator, 16KB page-aligned)
+│   ├── publish_windows.ps1           # Локальная сборка и публикация Windows-установщика
 │   ├── update_xray.ps1               # Обновление github.com/xtls/xray-core, тесты Go и пересборка бинарников (-WithGeo / -All)
 │   ├── generate_release_manifest.py  # Генерация updates/versions.json и updates/mirrors.json со SHA-256
 │   └── sync_mirror.sh                # Cron-синк зеркал с updates.frieren.lol с проверкой SHA-256
-├── site/                             # Сайт download.frieren.lol + Docker-стек (Dockerfile, docker-compose.yml, Caddy + Nginx, DEPLOY_RU.md)
 ├── installer/windows/
-│   └── frieren_vpn.iss               # InnoSetup скрипт установщика FrierenVPN App (.exe)
+│   └── frieren_vpn.iss               # InnoSetup скрипт установщика FrierenVPN App (.exe + wintun.dll + sing-box.exe)
 ├── core/                             # Go-ядро (module frieren.vpn/core)
 │   ├── cmd/
-│   │   ├── service/                  # Windows TCP JSON-RPC служба (127.0.0.1:47912)
+│   │   ├── service/                  # Desktop JSON-RPC служба (TCP 127.0.0.1:47912 на Win, Unix-сокет /tmp/frieren_vpn_core.sock на !windows)
 │   │   └── mobile/                   # Экспорт для gomobile (StartVPN, StopVPN, ProtectSocket и др.)
-│   ├── configbuilder/                # Генератор Xray JSON (TUN/Proxy, FakeDNS, Fragment, Mux, Routing, DNS)
+│   ├── configbuilder/                # Генератор Xray JSON (TUN/Xray TUN/Proxy, FakeDNS, Fragment, Mux, Routing, DNS)
 │   ├── crypto/                       # Дешифратор зашифрованных ссылок и проверка HWID
-│   ├── engine/                       # Жизненный цикл Xray instance, Stats loop, кольцевой буфер логов, sysproxy
+│   ├── engine/                       # Жизненный цикл Xray/Sing-box, Stats loop, кольцевой буфер логов, xray_tun_cleanup.go, sysproxy
 │   ├── geo/                          # Загрузчик/обновление geoip.dat и geosite.dat
+│   ├── hy2/                          # Кастомный Hysteria2 QUIC-транспорт (MaxDatagramFrameSize=16384, MultiDefragger, 4 МБ UDP-буферы)
 │   ├── ipc/                          # JSON-RPC 2.0 (NDJSON) сервер и рассылка событий клиентам
-│   ├── parser/                       # Парсер URI (vless, vmess, trojan, ss, hy2, socks, json, crypt)
-│   ├── ping/                         # Батчевый пинг (TCP / Proxy GET / ICMP) с обходом TUN через DirectInterface
+│   ├── parser/                       # Парсер URI/конфигов (vless, vmess, trojan, ss, hy2, wg, socks, http, json, clash, sing-box, crypt)
+│   ├── ping/                         # Батчевый пинг (Proxy GET / Proxy HEAD / TCP; icmp является алиасом на TCP) с обходом TUN через DirectInterface
 │   ├── routing/                      # Хелперы правил маршрутизации
+│   ├── singbox/                      # Генератор конфига sing-box v1.14+ (builder.go), раннер подпроцесса (runner.go), graceful shutdown
 │   ├── subscription/                 # Загрузка подписок по HTTP, разбор заголовков Happ (userinfo, announce, expire, hwid)
 │   ├── sysproxy/                     # Системный прокси Windows + DetectConflicts / ResolveConflicts
-│   ├── tun/                          # TUN <-> Xray мост (WinTUN на Windows, fd на Android)
+│   ├── tun/                          # TUN <-> Xray мост (WinTUN на Windows, fd на Android, 1 МБ UDP-форвардер gVisor)
 │   └── types/                        # Общие Go DTO-структуры
 └── app/                              # Flutter-клиент
     ├── assets/
@@ -58,30 +69,31 @@ frieren_app/
     │                                 # frieren_connected_throne.png, frieren_mimic_error.png, frieren_chibi_smol.jpg
     ├── android/app/src/main/         # Kotlin (MainActivity, FrierenVpnService, FrierenTileService) + XML-шторка/ресурсы
     ├── windows/                      # C++/Win32 runner
-    ├── test/frieren_theme_test.dart  # 14 widget & unit тестов (темы, AppStrings, Hero, About, UpdateController, Banner, Promo, CountryFlag)
+    ├── test/                         # 19 тестов: frieren_theme_test.dart (14), active_node_resolution_test.dart (4), tunnel_mode_switch_test.dart (1)
     └── lib/
-        ├── main.dart                 # Точка входа, окно/трей Windows, навигация (_MainShell), TickerMode + lifecycle
+        ├── main.dart                 # Точка входа, окно/трей Windows, навигация (_MainShell + SolairScrubberDock), TickerMode + lifecycle
         ├── app/
-        │   ├── providers.dart        # Riverpod-провайдеры, VpnController, ProcessBannerNotifier
+        │   ├── providers.dart        # Riverpod-провайдеры, VpnController, ProcessBannerNotifier, exitIpProvider, resolveActiveNode
         │   ├── l10n/app_strings.dart # Полный RU/EN словарь (FrierenLocaleScope + AppStrings)
-        │   ├── theme/frieren_theme.dart # Светлая и тёмная темы + FrierenThemeTokens
-        │   └── widgets/process_banner.dart # Верхний живой баннер процессов (TopProcessBanner)
+        │   ├── theme/                # frieren_theme.dart (тёмная тема FrierenTheme.dark() + FrierenThemeTokens.dark), frieren_motion.dart
+        │   └── widgets/              # process_banner.dart, motion_primitives.dart, cosmic_backdrop.dart, country_flag.dart
         ├── core_bridge/
         │   ├── vpn_backend.dart      # Абстрактный контракт UI <-> Core
-        │   ├── windows_backend.dart  # Реализация для Windows (TCP JSON-RPC 127.0.0.1:47912)
+        │   ├── windows_backend.dart  # Desktop-бэкенд (Windows / Linux / macOS; TCP JSON-RPC 127.0.0.1:47912)
         │   ├── android_backend.dart  # Реализация для Android (MethodChannel + EventChannel)
-        │   ├── stub_backend.dart     # Заглушка для прочих платформ
+        │   ├── stub_backend.dart     # Заглушка для прочих платформ (например, iOS)
         │   └── dto/models.dart       # Dart DTO (VpnStatusDto, TrafficStatsDto, LogEntryDto, SubscriptionModel и др.)
-        ├── data/db/app_database.dart # SQLite-база (sqflite / sqflite_common_ffi, версия схемы 2)
+        ├── data/db/app_database.dart # SQLite-база (sqflite / sqflite_common_ffi, версия схемы 4)
         └── features/
-            ├── home/                 # Главный экран, кнопка Connect/Disconnect, _SpeedMetricsStrip, список серверов (и на моб. главном экране)
+            ├── about/                # about_screen.dart (версия, URL-схемы, ссылки), app_update_service.dart (FrierenAppMeta, автообновления)
+            ├── home/                 # Главный экран, кнопка Connect/Disconnect, _SpeedMetricsStrip, панель [TUN ▾] | [Proxy], список серверов
             ├── home/widgets/frieren_mascot_card.dart # Статус-бейдж маскота FrierenMascotHero
-            ├── subscriptions/        # Управление подписками, импорт, пинг, SubscriptionHeaderActions
+            ├── subscriptions/        # Управление подписками, импорт, пер-серверный пинг, widgets/subscription_actions_menu.dart
             ├── routing/              # Профили маршрутизации, правила доменов/IP, DNS, Geo-обновление, Per-App Proxy
-            ├── settings/             # Настройки интерфейса, туннеля, пинга, HWID, системного прокси
-            ├── diagnostics/          # stats_screen.dart (статистика) и logs_screen.dart (логи по категориям)
+            ├── settings/             # Настройки интерфейса, туннеля, пинга, HWID, системного прокси, сброс до дефолтных
+            ├── diagnostics/          # diagnostics_screen.dart (вкладка Монитор), stats_screen.dart и logs_screen.dart (с экспортом JSON)
             ├── import/               # qr_scanner_screen.dart (мобильный сканер QR)
-            └── promo/                # NoSubscriptionPromoCard (ссылка на @FrierenVPN_bot и заготовка под сайт) и FrierenPromoBanner
+            └── promo/                # promo_service.dart: NoSubscriptionPromoCard (@FrierenVPN_bot + site.frieren.lol) и FrierenPromoBanner
 ```
 
 ---
@@ -90,68 +102,71 @@ frieren_app/
 
 ### 3.1. Единый контракт `VpnBackend` (`app/lib/core_bridge/vpn_backend.dart`)
 Все платформы работают через общий абстрактный интерфейс:
-- Жизненный цикл: `init()`, `start(startRequest)`, `stop()`, `restart(startRequest)`, `getStatus()`, `dispose()`.
-- Потоки событий: `watchState()`, `watchStats()`, `watchLogs()`, `watchDownloadProgress()`, `recentLogs()`.
-- Утилиты ядра: `parseInput()`, `fetchSubscription()`, `pingBatch()`, `updateGeoFiles()`.
+- Жизненный цикл: `init()`, `start(startRequest)`, `stop()`, `restart(startRequest)`, `getStatus()`, `reconnectCore()`, `dispose()`.
+- Потоки событий: `watchState()`, `watchStats()`, `watchLogs()`, `watchDownloadProgress()`, `watchPingResults()`, `recentLogs()`.
+- Утилиты ядра: `getCoreVersion()`, `getGeoStatus()`, `parseInput()`, `fetchSubscription()`, `pingBatch()`, `updateGeoFiles()`.
 - Конфликты и Per-App: `detectConflicts()`, `resolveConflicts()`, `getInstalledApps()`.
 
-### 3.2. Windows (`WindowsVpnBackend` ↔ `core/cmd/service`)
-- **Транспорт:** локальный TCP JSON-RPC 2.0 (построчный NDJSON) на `127.0.0.1:47912` (`coreHost` / `corePort` в `app/lib/core_bridge/windows_backend.dart`).
-- **Автозапуск:** если служба ещё не слушает порт, `WindowsVpnBackend` ищет `frieren-service.exe` рядом с приложением или в `core/build/` и запускает её.
+### 3.2. Desktop (`WindowsVpnBackend` ↔ `core/cmd/service`)
+- **Транспорт:** локальный TCP JSON-RPC 2.0 (построчный NDJSON) на `127.0.0.1:47912` (`coreHost` / `corePort` в `app/lib/core_bridge/windows_backend.dart`; на `!windows` `core/ipc/pipe_unix.go` поддерживает Unix-сокет `/tmp/frieren_vpn_core.sock`).
+- **Автозапуск:** если служба ещё не слушает порт, `WindowsVpnBackend` ищет `frieren-service.exe` рядом с приложением или в `core/build/` и запускает её с `-geodir`.
 - **RPC-методы (`core/ipc/server.go`):**
-  - `core.version` (возвращает версию ядра + реальную `xray_version` и статус `geoip.dat`/`geosite.dat`), `geo.status`, `vpn.status`, `vpn.start`, `vpn.stop`, `vpn.restart`
+  - `core.version` (возвращает версию ядра + реальную `xray_version` и статус `geoip.dat`/`geosite.dat`), `core.shutdown`, `geo.status`, `vpn.status`, `vpn.start`, `vpn.stop`, `vpn.restart`
   - `vpn.detect_conflicts`, `vpn.resolve_conflicts`
-  - `logs.recent`, `import.parse`, `subscription.fetch`, `ping.batch`, `geo.update`
-- **Push-уведомления ядра:** `event.vpn_state`, `event.traffic_stats`, `event.log_line`, `event.download_progress` (живой прогресс загрузки подписок и `geosite.dat`/`geoip.dat` в `TopProcessBanner`).
-- **TUN и Proxy:** в режиме `tun` используется `WinTUN` (`wintun.dll` + `core/tun/tun_windows.go`), в режиме `system_proxy` — WinINet (`core/sysproxy/`).
-- **Быстрая оптимизация пинга:** `ping.batch` при активном TUN-подключении автоматически передаёт `DirectInterface` физического адаптера, чтобы пинг нод шёл напрямую в обход туннеля.
+  - `logs.recent`, `import.parse`, `crypto.decrypt_frieren`, `subscription.fetch`, `ping.batch`, `geo.update`
+- **Push-уведомления ядра:** `event.vpn_state`, `event.traffic_stats`, `event.log_line`, `event.download_progress` (живой прогресс загрузки подписок и `geosite.dat`/`geoip.dat` в `TopProcessBanner`), `event.ping_result` (потоковая отдача пинга нод).
+- **Четыре режима туннелирования:**
+  - `tun` — gVisor `tun2socks` + WinTUN `FrierenTUN` (`172.29.0.1/30`, `fdfe:dcba:9876::1/126`);
+  - `xray_tun` — нативный Xray TUN + WinTUN `FrierenXrayTUN` (`172.29.1.1/30`, `fdfe:dcba:9878::1/126`, с принудительной очисткой `closeXrayTunInbound`);
+  - `sing_box` — внешний процесс `sing-box.exe v1.14.12` + `FrierenSingBox` (`172.30.0.1/30`, `fdfe:dcba:9877::1/126`, `mixed` stack);
+  - `system_proxy` — WinINet (`core/sysproxy/`).
+- **Быстрая оптимизация пинга:** `ping.batch` при активном TUN-подключении (`tun` / `xray_tun` / `sing_box`) автоматически передаёт `DirectInterface` физического адаптера, чтобы пинг нод шёл напрямую в обход туннеля.
 
 ### 3.3. Android (`AndroidVpnBackend` ↔ Kotlin ↔ `gomobile`)
 - **Flutter ↔ Kotlin (`MainActivity.kt`):**
-  - `MethodChannel("vpn.frieren.app/methods")`: `initCore`, `startVpn`, `stopVpn`, `getStatus`, `recentLogs`, `parseInput`, `fetchSubscription`, `pingBatch`, `updateGeoFiles`, `getInstalledApps`.
+  - `MethodChannel("vpn.frieren.app/methods")`: `initCore`, `coreVersion`, `startVpn`, `stopVpn`, `getStatus`, `recentLogs`, `parseInput`, `fetchSubscription`, `pingBatch`, `updateGeoFiles`, `getInstalledApps`.
   - `EventChannel`: `vpn.frieren.app/state`, `vpn.frieren.app/stats`, `vpn.frieren.app/logs`, `vpn.frieren.app/progress` (`ProgressCallback` регистрируется в `initCore` через `Mobile.setProgressCallback(...)`, чтобы прогресс загрузки подписок и Geo-баз отображался до запуска VPN-туннеля).
 - **Kotlin VPN-сервис (`FrierenVpnService.kt`):**
-  - Создаёт TUN-интерфейс через `VpnService.Builder` (MTU `1500`, `172.19.0.1/30`, DNS `1.1.1.1`, поддержка IPv6 при `ipv6_mode == "enable"`), применяет Per-App Proxy (`allow` / `bypass`, по умолчанию исключает собственный `packageName`), передаёт `tun.fd` в `Mobile.startVPN(...)`.
+  - Создаёт TUN-интерфейс через `VpnService.Builder` (фиксированный MTU `1280`, IPv4 `172.19.0.1/30`, DNS `1.1.1.1`, безусловный IPv6-захват `fdfe:dcba:9876::1/126` + `::/0` для предотвращения IPv6-утечек), применяет Per-App Proxy (`allow` / `bypass`, по умолчанию исключает собственный `packageName`), передаёт `tun.fd` в `Mobile.startVPN(...)`.
   - Реализует `mobile.CoreCallback` (`onState`, `onStats`, `onLog`, `onProgress`, `protectSocket(fd)`).
-  - Стилизованная шторка уведомлений (`notification_frieren_compact.xml` / `notification_frieren_expanded.xml`, `DecoratedCustomViewStyle`): один аватар Фрирен, компактная строка скорости и трафика (`↓ ... • ↑ ... • Всего: ...`), полноширинный ряд из 3 кнопок (**`⇄ Сервер`** / `ACTION_NEXT_SERVER`, **`Отключить`** / `ACTION_STOP`, **`Открыть`**).
-  - Переключение сервера прямо из шторки циклически перебирает переданный список `switch_nodes`, перезапускает туннель через `tunnelExecutor` и синхронизирует `active_node_id` с `VpnController`.
+  - Стилизованная шторка уведомлений (`notification_frieren_compact.xml` / `notification_frieren_expanded.xml`, `DecoratedCustomViewStyle`): один аватар Фрирен, компактная строка скорости и трафика (`↓ ... • ↑ ... • Всего: ...`), полноширинный ряд из 3 кнопок (**`⇄ Сервер`** / `ACTION_NEXT_SERVER` открывает список серверов в `MainActivity`, **`Отключить`** / `ACTION_STOP`, **`Открыть`**).
   - Плитка быстрых настроек `FrierenTileService.kt` с совместимостью `PendingIntent` под Android 14–17 (API 34+).
 - **Go Mobile (`core/cmd/mobile/mobile.go`):**
   - Оборачивает `engine.Engine`, регистрирует `ProgressCallback` для UI и `internet.RegisterDialerController` в `xray-core` для вызова `cb.ProtectSocket(int(fd))` на каждом исходящем сокете (защита от петли маршрутизации через TUN).
-  - Собирается скриптом `scripts/build_core.ps1 -Android` (опционально с `-IncludeEmulator` для `amd64`) с флагом `CGO_LDFLAGS="-Wl,-z,max-page-size=16384"` (поддержка 16KB page size на Android 15–17).
+  - Релизная сборка в CI (`.gitea/workflows/release-build.yml`) собирает `arm64-v8a` (`gomobile -androidapi 24 -target=android/arm64` + `abiFilters = ["arm64-v8a"]` в `build.gradle.kts`, флаг `CGO_LDFLAGS="-Wl,-z,max-page-size=16384"` для 16KB page size на Android 15–17). Локальный скрипт `scripts/build_core.ps1 -Android` дополнительно поддерживает `-IncludeEmulator` (`amd64`).
 
 ---
 
 ## 4. Локальная база данных (`AppDatabase`, `app/lib/data/db/app_database.dart`)
 
-Используется SQLite (`sqflite` на Android, `sqflite_common_ffi` на десктопе), файл `frieren_vpn.db` в `ApplicationSupportDirectory`, текущая версия схемы: **2**.
+Используется SQLite (`sqflite` на Android, `sqflite_common_ffi` на десктопе), файл `frieren_vpn.db` в `ApplicationSupportDirectory`, текущая версия схемы: **4**.
 
 Таблицы:
 1. `subscriptions` — подписки, лимиты (`traffic_used`, `traffic_total`, `expires_at`), Happ-метаданные (`support_url`, `web_page_url`, `announce_text`, `provider_id`, `custom_user_agent`, `hide_settings`, `always_hwid`, `auto_update_on_open`, `ping_on_open`, `is_frieren_native`, `full_xray_json`).
 2. `server_nodes` — серверы подписок (`protocol`, `address`, `port`, `raw_uri`, `outbound_json`, `last_ping_ms`, `country_code`).
-3. `routing_profiles` — профили маршрутизации, настройки DNS (`remote_dns_*`, `domestic_dns_*`), `geoip_url`, `geosite_url`, блокировка редактирования `is_locked`.
+3. `routing_profiles` — профили маршрутизации, настройки DNS (`remote_dns_*`, `domestic_dns_*`, включая `domestic_dns_domain`), `route_order`, `geoip_url`, `geosite_url`, блокировка редактирования `is_locked`.
 4. `routing_rules` — правила (`domain`, `ip`, `geosite`, `geoip`) с действиями (`proxy`, `direct`, `block`).
 5. `app_split_rules` — список приложений для Per-App Proxy (`allow` / `bypass`).
-6. `app_settings` — одиночная строка (`id = 1`): `active_subscription_id`, `active_node_id`, `tunnel_mode`, `per_app_mode`, настройки пинга, `fragment_*`, `mux_*`, `fake_dns_enabled`, `sniffing_enabled`, `theme_mode` (`system`/`dark`/`light`), `locale` (`ru`/`en`), и др.
+6. `app_settings` — одиночная строка (`id = 1`): `active_subscription_id`, `active_node_id`, `tunnel_mode`, `per_app_mode`, настройки пинга, `fragment_*`, `mux_*`, `fake_dns_enabled`, `sniffing_enabled`, `locale` (`ru`/`en`), и др.
+7. `promo_cache` — локальный кэш промо-баннеров (`promo_service.dart`).
 
 ---
 
 ## 5. UI, оптимизации производительности и UX-детали
 
-1. **Изоляция перерисовок и мгновенная смена темы:**
-   - В `MaterialApp` задано `themeAnimationDuration: Duration.zero` — переключение Dark/Light происходит мгновенно без лага 200-мс анимации темы.
-   - Корневой `_FrierenVpnAppState` через `settingsProvider.select(...)` следит только за `(themeMode, locale)`, а обновление меню трея вынесено в `ref.listenManual(...)`.
-   - На главном экране счётчик скорости выделен в `_SpeedMetricsStrip` (`ConsumerWidget`), поэтому ежесекундные события `trafficStatsProvider` не перерисовывают дерево нод.
+1. **Изоляция перерисовок и единая тёмная тема:**
+   - Приложение использует фирменную тёмную тему `FrierenTheme.dark()` (`themeMode: ThemeMode.dark`, `themeAnimationDuration: Duration.zero`); корневой `_FrierenVpnAppState` через `settingsProvider.select(...)` следит за `locale`, а обновление меню трея вынесено в `ref.listenManual(...)`.
+   - На главном экране счётчик скорости выделен в `_SpeedMetricsStrip` (`ConsumerWidget`), поэтому обновления `trafficStatsProvider` не перерисовывают дерево нод.
 2. **Экономия ресурсов в фоне (Android и Desktop):**
    - `_MainShellState` реализует `WidgetsBindingObserver`: в состояниях `paused` / `hidden` / `detached` выставляется `_inBackground = true`, отключая `TickerMode` на всех вкладках.
    - Неактивные вкладки в `IndexedStack` всегда обернуты в `TickerMode(enabled: !_inBackground && _index == i)` + `RepaintBoundary`.
    - Спрайты и иконки декодируются с `cacheWidth` (`180`–`380`), чтобы не держать в памяти лишние мегабайты RGBA-буферов.
-   - В `core/engine/engine.go`: кольцевой буфер логов ограничен `500` строками, а `statsLoop` снижает частоту опроса Xray Stats с `1s` до `3s` при простое (без повторной отправки одинаковых `0 B/s`); `connIdle` в `core/configbuilder/builder.go` равен `180` сек.
+   - В `core/engine/engine.go`: кольцевой буфер логов ограничен `500` строками, а `statsLoop` снижает частоту опроса Xray Stats с `2s` до `4s` при простое (без повторной отправки одинаковых `0 B/s`); `connIdle` в `core/configbuilder/builder.go` равен `300` сек.
 3. **Унифицированный стиль и локализация:**
-   - Все экраны (`Home`, `Subscriptions`, `Routing`, `Settings`, `Statistics`, `Logs`) полностью переведены на RU/EN через `AppStrings` (`app/lib/app/l10n/app_strings.dart`).
-   - Выпадающие меню (`DropdownButton`), переключатели `Switch`, элементы `ListTile` и карточки подписок приведены к единому скруглённому стилю `FrierenTheme`.
+   - Все экраны (5 вкладок `SolairScrubberDock`: `Home`, `Subscriptions`, `Routing`, `Diagnostics` [`Statistics` + `Logs`], `Settings` + экран `About`) полностью переведены на RU/EN через `AppStrings` (`app/lib/app/l10n/app_strings.dart`).
+   - Выпадающие меню (`showFrierenMenu`), переключатели `Switch`, элементы `ListTile` и карточки подписок приведены к единому скруглённому стилю `FrierenTheme`.
    - При запуске на Windows автоматически проверяются конфликтующие VPN-подключения, есть системный трей с быстрым выбором сервера и верхний `TopProcessBanner` для долгих операций.
-   - На пустых экранах без подписок (и в компактной шапке на мобильной главной странице) показан блок `NoSubscriptionPromoCard` со ссылкой на `@FrierenVPN_bot` и кнопкой под будущий сайт (`websiteUrl`). Когда подписка добавлена, список серверов на телефоне отображается сразу под панелью управления без перехода на другую вкладку.
+   - На пустых экранах без подписок (и в компактной шапке на мобильной главной странице) показан блок `NoSubscriptionPromoCard` со ссылками на `@FrierenVPN_bot` и `https://site.frieren.lol` (`FrierenAppMeta.mainSiteUrl`). Когда подписка добавлена, список серверов на телефоне отображается сразу под панелью управления без перехода на другую вкладку.
 
 ---
 
@@ -159,14 +174,14 @@ frieren_app/
 
 Обе платформы (**Windows** и **Android**, включая Android 14–17 / 16KB page alignment) собраны и работают:
 1. **Gradle-проект и ресурсы Android (`app/android/`):**
-   - Настроены `settings.gradle.kts`, `build.gradle.kts`, `app/build.gradle.kts` (автовыбор NDK, `useLegacyPackaging = false`, Java/Kotlin 17, `implementation(files("libs/libfrierencore.aar"))`), `AndroidManifest.xml` (`INTERNET`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`, `QUERY_ALL_PACKAGES`, `BIND_VPN_SERVICE`).
-   - Стилизованная Android-шторка уведомлений (`notification_frieren_compact.xml`, `notification_frieren_expanded.xml`, цвета day/night, кнопки смены сервера/отключения/открытия) и `FrierenTileService`.
+   - Настроены `settings.gradle.kts`, `build.gradle.kts`, `app/build.gradle.kts` (`abiFilters += listOf("arm64-v8a")`, автовыбор NDK, `useLegacyPackaging = false`, Java/Kotlin 17, `implementation(files("libs/libfrierencore.aar"))`), `AndroidManifest.xml` (`INTERNET`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`, `QUERY_ALL_PACKAGES`, `BIND_VPN_SERVICE`).
+   - Стилизованная Android-шторка уведомлений (`notification_frieren_compact.xml`, `notification_frieren_expanded.xml`, цвета day/night, кнопки выбора сервера/отключения/открытия) и `FrierenTileService`.
 2. **Адаптивный UI и мобильные исправления:**
-   - Вкладки `Subscriptions` (панель импорта с горизонтальной прокруткой/стрелками), `Logs` (переключение категорий без переносов), `Settings` (ровное выравнивание URL-схем), экран `Home` (компактная промо-шапка и список серверов под карточкой управления на телефоне), векторные флаги стран (`CountryFlagIcon`).
+   - Вкладки `Subscriptions` (адаптивная 1/2-рядная панель импорта через `LayoutBuilder`, `maxWidth < 520`), `Diagnostics` (`Logs` с категориями и экспортом JSON), `About` (URL-схемы `frierenvpn://`/`happ://` и автообновление), экран `Home` (компактная промо-шапка и список серверов под карточкой управления на телефоне), векторные флаги стран (`CountryFlagIcon`).
 3. **Нативное ядро и проверки:**
    - `go vet ./...` и `go test ./...` в `core/` проходят без ошибок.
-   - `libfrierencore.aar` собирается через `.\scripts\build_core.ps1 -Android -IncludeEmulator` (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
-   - `flutter analyze --no-fatal-infos` и все 7 тестов `flutter test -r expanded` пройдены; debug APK (`flutter build apk --debug`) проверен на эмуляторе `emulator-5554`.
+   - Релизный `libfrierencore.aar` собирается под `arm64-v8a` в CI (`.gitea/workflows/release-build.yml`); для локальной отладки на эмуляторе доступен `.\scripts\build_core.ps1 -Android -IncludeEmulator`.
+   - `flutter analyze --no-fatal-infos` и все **19 тестов** `flutter test -r expanded` (`frieren_theme_test.dart`, `active_node_resolution_test.dart`, `tunnel_mode_switch_test.dart`) пройдены.
 
 ---
 
@@ -237,7 +252,7 @@ flutter build apk --release
 ## Обновление от 2026-12-31 (`v1.0.48` – `v1.0.50`): Sing-box, Xray TUN, панель `TUN ▾ | Proxy`, пер-серверный пинг, Android ARM64, аудит ядра/UI и SignPath CI
 
 - **Три TUN-движка + Proxy на Desktop (`tun` / `xray_tun` / `sing_box` / `system_proxy`):**
-  - Добавлен полноценный движок **`Sing-box`** (`v1.14.12`): `core/singbox/builder.go`, `core/singbox/runner.go`, `proc_windows.go`, `proc_other.go`. Конвертирует `VLESS` (Reality/TLS/WS/gRPC/HTTPUpgrade/HTTP), `Hysteria2` (включая `salamander`, `udpHop`, `brutalUp/Down`), `VMess`, `Trojan`, `Shadowsocks`, `WireGuard` (формат `endpoints` для sing-box 1.14+), `SOCKS`/`HTTP`, правила маршрутизации (`RouteOrder` + `GlobalProxy`), DNS (`DoH`/`DoT`/`DoU`), `Per-App` (`process_name`), блокировку IPv6-утечек (`ip_version: 6 -> reject`), отдельную подсеть `172.30.0.1/30`, локальный `mixed` inbound для Exit IP и Clash API `/traffic` для живой телеметрии.
+  - Добавлен полноценный движок **`Sing-box`** (`v1.14.12`): `core/singbox/builder.go`, `core/singbox/runner.go`, `proc_windows.go`, `proc_other.go`. Конвертирует `VLESS` (Reality/TLS/WS/gRPC/HTTPUpgrade/HTTP), `Hysteria2` (включая `salamander`, `udpHop`, `brutalUp/Down`), `VMess`, `Trojan`, `Shadowsocks`, `WireGuard` (формат `endpoints` для sing-box 1.14+), `SOCKS`/`HTTP`, правила маршрутизации (`RouteOrder` + `GlobalProxy`), DNS (в `v1.0.55` все клиентские запросы переведены на `remote` UDP:53 поверх `detour: "proxy"`, `direct` — `type: "local"`), `Per-App` (`process_name`), блокировку IPv6-утечек (`ip_version: 6 -> reject`), отдельную подсеть `172.30.0.1/30` + `fdfe:dcba:9877::1/126`, локальный `mixed` inbound для Exit IP и Clash API `/traffic` для живой телеметрии.
   - Graceful shutdown `sing-box` через `CTRL_BREAK_EVENT` (`CREATE_NEW_PROCESS_GROUP`) на Windows и `SIGINT` на Unix (корректный откат маршрутов и DNS); отслеживание неожиданного падения процесса (`SINGBOX_EXITED`); собственный PID `sing-box.exe` исключён из `DetectConflicts`.
   - Бинарник `sing-box` автоматически скачивается и упаковывается в CI (`.github/workflows/build-windows.yml`, `installer/windows/frieren_vpn.iss`, `.github/workflows/build-macos.yml`, `.gitea/workflows/release-build.yml`).
   - В `Xray TUN` (`core/configbuilder/builder.go`) исправлена маршрутизация DNS: правило порта 53 → `dns-out` теперь включает `tun-in` наряду с `socks-in` и `http-in`.
@@ -250,14 +265,14 @@ flutter build apk --release
   - В `SubscriptionsScreen` каждая подписка имеет независимый `ExpansionTile` и при выборе сервера во время активного VPN сразу переключает подключение на выбранный сервер.
 - **Сжатие Android APK (ARM64) и равнозначные CTA (`build.gradle.kts`, `release-build.yml`, `promo_service.dart`):**
   - Сборка Android переведена на `arm64-v8a` (`gomobile -target=android/arm64 -ldflags="-s -w"`, `flutter build apk --release --target-platform android-arm64`), что сокращает размер APK с ~189 МБ до ~55–65 МБ.
-  - В `NoSubscriptionPromoCard` кнопки `@FrierenVPN_bot` и `site.frieren.lol` (включая компактный вариант с адаптивным переносом на `< 430px`) обе оформлены равнозначным контрастным `FilledButton`.
+  - В `NoSubscriptionPromoCard` кнопки `@FrierenVPN_bot` и `site.frieren.lol` оформлены равнозначно (в полной карточке — два `FilledButton.icon`, в компактной мобильной карточке — два равнозначных `MotionPressScale`-контейнера с адаптивным переносом).
 - **Полный сброс настроек и комплексный аудит ядра/UI (`v1.0.50+259`):**
   - В `settings_screen.dart` добавлена заметная кнопка **«Сбросить настройки по умолчанию»** с диалогом подтверждения (сбрасывает все флаги, `tunnel_mode: 'tun'`, `mux_concurrency`, порты, IPv6, пинг, Per-App без удаления подписок и HWID).
   - Исправлены: `Fragment` (`mark: 255` убран — не ломает Android/non-root Linux), утечка QUIC-сокетов `core/hy2` (`hy2.CloseAll()` + расширенный ключ кеша), 2–4× завышение скорости и data race в `Engine.statsLoop`, гонка `Restart()` с WinTUN (`lastStoppedAt` 250мс), `DisableLog: true` без удаления инбаундов, `FakeDNS` без `Sniffing`, `nil`-паника в `parseVLESS`/`parseVMess`, баг `#support-url https://...` в `subscription.go`, `ping.batch` `DirectInterface` для всех 3 TUN-режимов, утечка IPv6 и фальшивый зелёный баннер при отказе VPN на Android (`FrierenVpnService.kt`, `android_backend.dart`), холодный старт `WindowsVpnBackend` (`-geodir`), двойной коннект из трея, отображение логов `sing-box` и ошибок обновления в `AboutScreen`, иконка удаления Windows (`UninstallDisplayIcon={app}\frieren_vpn.exe`).
 - **Подготовка подписи Windows (`SignPath.io Foundation`):**
   - Добавлены `LICENSE` (MIT), разделы `Code Signing Policy` и `Privacy Policy` в `README.md`, и опциональный шаг `signpath/github-action-submit-signing-request@v3` в `.github/workflows/build-windows.yml` (активируется при задании `SIGNPATH_API_TOKEN` и `SIGNPATH_ORG_ID`).
 - **Обновления `v1.0.51+260` – `v1.0.55+264`:**
-  - **Фикс размонтирования дочерних виджетов в `SpotlightPerspectiveCard` (`motion_primitives.dart`):** `foregroundDecoration` теперь всегда передаёт `const BoxDecoration()` при `spot == null` (раньше переключение `null ↔ BoxDecoration` при `MouseRegion.onExit` убивало состояние `_TunnelModeQuickBarState` и дропдаунов при уводе мыши на пункт меню). Добавлен регрессионный тест с реальными событиями мыши `test/tunnel_mode_switch_test.dart` (`19/19 pass`).
+  - **Фикс размонтирования дочерних виджетов в `SpotlightPerspectiveCard` (`motion_primitives.dart`):** `foregroundDecoration` теперь всегда передаёт `const BoxDecoration()` при `spot == null` (раньше переключение `null ↔ BoxDecoration` при `MouseRegion.onExit` убивало состояние `_TunnelModeQuickBarState` и дропдаунов при уводе мыши на пункт меню). Добавлен регрессионный тест с реальными событиями мыши `test/tunnel_mode_switch_test.dart` (весь набор Flutter-тестов `19/19 pass`).
   - **Фикс `Sing-box` DNS, `.ru`-доменов и логов (`core/singbox/builder.go`, `core/engine/engine.go`, `core/singbox/runner.go`):** все клиентские DNS-запросы (включая `.ru` — `ya.ru`, `git.nokotan.ru` и др.) резолвятся через `remote` (`1.1.1.1:53` поверх `"detour": "proxy"`), а не через прямой UDP:53 (`77.88.8.8`), который на Windows блокируется `strict_route: true` и даёт `context deadline exceeded`; сам трафик `.ru` при этом по-прежнему идёт напрямую (`outbound: "direct"`). Для `default_domain_resolver` используется `type: "local"`. Также добавлен пред-резолв домена VPN-сервера (`preResolveTunHostsLocked`) и удаление ANSI-кодов цветов из логов `sing-box`.
   - **Скрытие консольных окон на Windows (`core/tun/tun_windows.go`, `core/sysproxy/conflicts_windows.go`):** во все вызовы системных утилит добавлен флаг `CREATE_NO_WINDOW` (`0x08000000`).
   - **Экспорт логов в JSON (`logs_screen.dart`):** добавлена кнопка **«Скачать JSON»** (`Icons.download_rounded`), сохраняющая `frieren-logs-YYYYMMDD-HHMMSS.json` с метаданными (`app_version`, `platform`, `tunnel_mode`, `vpn_state`, `server`, `filter_tab`) и отфильтрованными записями (через `FilePicker.saveFile` на ПК или в хранилище приложения на Android).
