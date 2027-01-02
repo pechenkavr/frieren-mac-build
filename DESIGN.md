@@ -119,7 +119,7 @@
 - **`SolairScrubberDock`** (`motion_primitives.dart`) — нижняя навигационная панель с делениями-рисками (`maxWidth: 660` на широких экранах `>= 780px`).
 - **`MotionPressScale`**, **`MotionSegmentedBar`**, **`ChoreographedSlideIn`**, **`SpotlightPerspectiveCard`**, **`KineticRollText`**, **`RadialTelemetryRing`**, **`FrierenMenuItem`** (`motion_primitives.dart`).
 - **`LiveRoutePipeline`**, **`CosmicTrafficWave`** (`cosmic_backdrop.dart`) — визуализация маршрута и живых графиков трафика.
-- **`CountryFlagIcon`** (`country_flag.dart`) — **векторные** флаги стран (никаких 2-буквенных текстовых заглушек!).
+- **`CountryFlagIcon`** (`country_flag.dart`) — **векторные** флаги стран (с 2-буквенным бейджем только как fallback для неподдерживаемых кодов).
 - **`TopProcessBanner`** (`process_banner.dart`) — верхний баннер фоновых процессов (обновление подписки, geo-баз, пинг, подключение).
 
 ### Маппинг спрайтов `app/assets/sprites/`
@@ -161,7 +161,7 @@
 - **Тот же** дизайн-язык, `cosmic-engine.js`, `Unbounded` + `Onest` + `JetBrains Mono`, `max-width: 1180px`.
 - В шапке слева от `RU|EN` — кнопка поддержки (на мобильном — `#langMobileBtn` в 1 тап).
 - Проксирует `/api/support/*` на `site.frieren.lol` (единая система тикетов!).
-- Живой манифест версий берётся из `/updates/versions.json` (отдаётся Nginx с локального кеша Молдовы `/var/cache/frieren-updates/versions.json`).
+- Живой манифест версий берётся из `/updates/versions.json` (Edge Nginx на Молдове проксирует `/updates/*` через SSH-туннель `127.0.0.1:18081` на Media VPS `/var/www/frieren-updates/updates/versions.json`).
 - **Важно:** позиционировать `FrierenVPN App` как **открытый клиент для любых подписок** (не только FrierenVPN).
 
 ### 4. Админ-панель `adm-panel.frieren.lol` (`adm_panel_frieren`)
@@ -190,11 +190,11 @@
 
 ## 9. Файлы-источники истины
 
-- **Flutter тема:** [`frieren_app/app/lib/app/theme/frieren_theme.dart`](frieren_app/app/lib/app/theme/frieren_theme.dart)
-- **Flutter анимации:** [`frieren_app/app/lib/app/theme/frieren_motion.dart`](frieren_app/app/lib/app/theme/frieren_motion.dart)
-- **Flutter примитивы и док:** [`frieren_app/app/lib/app/widgets/motion_primitives.dart`](frieren_app/app/lib/app/widgets/motion_primitives.dart)
-- **Flutter космос/трафик/маршрут:** [`frieren_app/app/lib/app/widgets/cosmic_backdrop.dart`](frieren_app/app/lib/app/widgets/cosmic_backdrop.dart)
-- **Flutter маскот:** [`frieren_app/app/lib/features/home/widgets/frieren_mascot_card.dart`](frieren_app/app/lib/features/home/widgets/frieren_mascot_card.dart)
-- **Основной сайт CSS:** [`frieren_main_site/public/css/styles.css`](frieren_main_site/public/css/styles.css)
-- **Портал загрузок CSS:** [`frieren_app_site/css/styles.css`](frieren_app_site/css/styles.css)
-- **Админ-панель CSS:** [`adm_panel_frieren/public/css/admin.css`](adm_panel_frieren/public/css/admin.css)
+- **Flutter тема:** [`app/lib/app/theme/frieren_theme.dart`](app/lib/app/theme/frieren_theme.dart)
+- **Flutter анимации:** [`app/lib/app/theme/frieren_motion.dart`](app/lib/app/theme/frieren_motion.dart)
+- **Flutter примитивы и док:** [`app/lib/app/widgets/motion_primitives.dart`](app/lib/app/widgets/motion_primitives.dart)
+- **Flutter космос/трафик/маршрут:** [`app/lib/app/widgets/cosmic_backdrop.dart`](app/lib/app/widgets/cosmic_backdrop.dart)
+- **Flutter маскот:** [`app/lib/features/home/widgets/frieren_mascot_card.dart`](app/lib/features/home/widgets/frieren_mascot_card.dart)
+- **Основной сайт CSS (соседний репо):** `../frieren_main_site/public/css/styles.css`
+- **Портал загрузок CSS (соседний репо):** `../frieren_app_site/css/styles.css`
+- **Админ-панель CSS (соседний репо):** `../adm_panel_frieren/public/css/admin.css`

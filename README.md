@@ -1,6 +1,6 @@
 # FrierenVPN App (`frieren_app`)
 
-Open-source cross-platform VPN client for Windows, Android, macOS, and Linux built with Flutter and Go (`Xray-core` + `sing-box`). Supports universal proxy links and subscriptions (`VLESS`, `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `WireGuard`, `SOCKS`, `HTTP`, `JSON`, `frierenvpn://`, `happ://`) from any provider.
+Open-source cross-platform VPN client for Windows, Android, macOS, and Linux built with Flutter and Go (`Xray-core` + `sing-box`). Supports universal proxy links and subscriptions (`VLESS`, `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `WireGuard`/`.conf`, `SOCKS`, `HTTP`, Xray/sing-box JSON, Clash/Mihomo YAML, `frierenvpn://`, `happ://`, `sub://`, `ssconf://`, `clash://`, `sing-box://`, `incy://`, `v2raytun://`, `v2rayng://`, `streisand://`, `karing://`) from any provider.
 
 Кроссплатформенный открытый VPN-клиент (Windows, Android, macOS, Linux) в монохромной OLED-тематике **FrierenVPN**, поддерживающий подписки и ссылки любых провайдеров.
 
@@ -35,23 +35,20 @@ FrierenVPN App is a local open-source network client. This program will **not** 
 
 ## Быстрый старт сборки
 
-1. **Скачать Geo-базы** (опционально; также можно скачать прямо из приложения):
-   - Поместите `geosite.dat` и `geoip.dat` в `assets/geo/` или обновите в разделе маршрутизации/настройках (живой прогресс скачивания отображается в верхнем баннере).
+1. **Geo-базы (`geosite.dat` и `geoip.dat`)**:
+   - Скачиваются автоматически при первом подключении или вручную из раздела «Маршрутизация / Настройки» в системную папку данных приложения (`<ApplicationSupportDirectory>/geo` на ПК, `filesDir/geo` на Android).
 2. **Собрать Go-ядро** (`libfrierencore.aar` для Android и `frieren-service.exe` для Windows):
    ```powershell
    .\scripts\build_core.ps1 -All
    ```
-   Для тестирования на Android-эмуляторе (`x86_64`) добавьте `-IncludeEmulator`:
-   ```powershell
-   .\scripts\build_core.ps1 -Android -IncludeEmulator
-   ```
+   > Примечание: релизный `app/android/app/build.gradle.kts` настроен на `abiFilters = ["arm64-v8a"]` для уменьшения размера APK; для отладки на `x86_64`-эмуляторе используйте `.\scripts\build_core.ps1 -Android -IncludeEmulator` и временно добавьте `"x86_64"` в `abiFilters`.
 3. **Установить зависимости Flutter** (из `frieren_app/app`):
    ```powershell
    flutter pub get
    ```
-   > Примечание: Android Gradle-конфигурация (`app/android/*.gradle.kts`, подключение `libs/libfrierencore.aar`, ресурсы и манифест) уже настроена в репозитории.
+   > Примечание: Android Gradle-конфигурация (`app/android/build.gradle.kts`, `settings.gradle.kts`, `app/build.gradle.kts`, подключение `libs/libfrierencore.aar`, ресурсы и манифест) уже настроена в репозитории.
 4. **Запуск на Windows в режиме разработки**:
-   - В отдельном окне от имени администратора:
+   - `WindowsVpnBackend` автоматически запускает `core\build\frieren-service.exe -console`. Если Flutter запущен без прав администратора, а нужен режим `TUN` / `Xray TUN` / `Sing-box`, запустите службу вручную в окне от имени администратора:
      ```powershell
      .\core\build\frieren-service.exe -console
      ```
@@ -63,10 +60,11 @@ FrierenVPN App is a local open-source network client. This program will **not** 
    ```powershell
    flutter run -d <device_id>
    flutter build apk --debug
-   flutter build apk --release
+   flutter build apk --release --target-platform android-arm64
    ```
 6. **Сборка Windows-релиза**:
+   - Убедитесь, что в `core/build/` лежат `frieren-service.exe`, `wintun.dll` и `sing-box.exe` (v1.14.12).
    ```powershell
-   flutter build windows --release
+   flutter build windows --release --build-name=1.0.55 --build-number=264 --dart-define=FRIEREN_APP_VERSION=1.0.55 --dart-define=FRIEREN_APP_BUILD=264
    ```
-   Затем скомпилируйте `installer/windows/frieren_vpn.iss` в InnoSetup.
+   Затем скомпилируйте `installer/windows/frieren_vpn.iss` в InnoSetup с `/DMyAppVersion=1.0.55` (подробности по CI-сборкам всех 4 ОС — Windows, Android, Linux, macOS — см. в [DEPLOY_GUIDE.md](DEPLOY_GUIDE.md)).
